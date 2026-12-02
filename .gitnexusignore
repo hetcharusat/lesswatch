@@ -1,0 +1,4 @@
+# Generated web bundles copied into the Android wrapper.
+client/android/app/src/main/assets/public/
+public/assets/
+mobile/build/

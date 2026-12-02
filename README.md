@@ -9,6 +9,11 @@
 Watch together, talk over the good parts, and send a reaction without leaving the screen.
 A self-hosted watch-party app with synchronized playback, voice, webcams, and a shared browser.
 
+[![Docker image](https://github.com/hetcharusat/lesswatch/actions/workflows/docker-publish.yml/badge.svg?branch=main)](https://github.com/hetcharusat/lesswatch/actions/workflows/docker-publish.yml)
+[![Docker Hub overview](https://github.com/hetcharusat/lesswatch/actions/workflows/dockerhub-overview.yml/badge.svg?branch=main)](https://github.com/hetcharusat/lesswatch/actions/workflows/dockerhub-overview.yml)
+[![Docker pulls](https://img.shields.io/docker/pulls/h4het/lesswatch?logo=docker)](https://hub.docker.com/r/h4het/lesswatch)
+[![Platforms](https://img.shields.io/badge/platforms-amd64%20%7C%20arm64-2496ED?logo=docker&logoColor=white)](https://hub.docker.com/r/h4het/lesswatch/tags)
+
 [Get started](#get-started) · [Local development](#local-development) · [Shared browser](#shared-browser-neko) · [Troubleshooting](#troubleshooting)
 
 </div>
@@ -50,6 +55,8 @@ curl -fsSL https://raw.githubusercontent.com/hetcharusat/lesswatch/main/install.
 Use `bash install.sh --build-from-source` to explicitly build your local checkout instead. Rebuild flags also select source mode.
 
 Maintainers: create a Docker Hub token for **h4het** with Read & Write permission and save it as the repository Actions secret **`DOCKERHUB_TOKEN`**. The workflow tests the source, builds and smoke-tests the image, then publishes `latest` on main, `sha-…` for commits, and version tags for `v…` releases. It builds both `linux/amd64` and `linux/arm64`. Credentials, downloads, and local data are excluded from the image.
+
+The **Docker image** badge reports build, test, and publication status, not uptime of individual installations. Check a running instance with `docker compose ps` and `curl http://localhost:3000/api/health`. Docker Hub's [overview](https://hub.docker.com/r/h4het/lesswatch) is maintained from [`docs/dockerhub.md`](docs/dockerhub.md) by its own workflow, so a documentation-sync failure does not hide a successful image build.
 
 ### 1. Clone and configure
 
@@ -315,7 +322,7 @@ docker stats
 ```text
 client/                 React + Vite frontend and Capacitor Android wrapper
 server.js               Express API, Socket.IO sync, media tools, and service proxies
-public/                 Built frontend served by Express
+public/                 Static files and locally generated frontend output
 extension/              Browser extension source
 mobile/                 Flutter companion project
 docker-compose.yml      App, LiveKit, and optional Neko/Caddy/tunnel services
@@ -327,10 +334,10 @@ deploy.sh               Interactive Linux deployment
 docs/                   Architecture and deployment notes
 ```
 
-See [`OCI_DEPLOYMENT.md`](OCI_DEPLOYMENT.md) for OCI-specific notes and the [Neko architecture notes](docs/NEKO_ROOT_CAUSE_AND_ARCHITECTURE.md) for networking and tunnel details.
+See the [OCI deployment guide](docs/oci-deployment.md) for OCI-specific notes and the [Neko architecture notes](docs/NEKO_ROOT_CAUSE_AND_ARCHITECTURE.md) for networking and tunnel details.
 
 ## Contributing
 
 Keep changes focused, explain the behavior they address, and include how you verified them. Run `npm test` for the Neko upstream-routing regression checks. For frontend changes, run `npm --prefix client run build`. For playback, chat, or WebRTC changes, test with two browser sessions and describe the network and device conditions.
 
-Check [`AGENTS.md`](AGENTS.md) for repository-specific coding-agent guidance. Never commit `.env`, account data, credentials, or personal media.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, checks, and repository conventions. Never commit `.env`, account data, credentials, or personal media. Built frontend bundles, local agent tooling, and private planning notes stay out of Git; Docker compiles the frontend from source.

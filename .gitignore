@@ -19,6 +19,30 @@ TheaterRoom_base.jsx
 test_login.json
 patch_*.py
 
+# Generated frontend output (Docker builds from client/).
+/public/assets/
+/public/index.html
+
+# Local tooling, planning notes, and machine-specific agent instructions.
+/.agent/
+/.agents/
+/.claude/
+/AGENTS.md
+/CLAUDE.md
+/skills-lock.json
+/DESIGN.md
+/PRODUCT.md
+/PROJECT_STORY.md
+
+# Credentials, diagnostics, and interpreter caches.
+.env.*
+!.env.example
+*.log
+*.heapsnapshot
+*.cpuprofile
+__pycache__/
+*.py[cod]
+
 # Mobile & Android build caches
 **/build/
 **/.gradle/

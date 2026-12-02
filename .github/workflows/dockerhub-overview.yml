@@ -1,0 +1,31 @@
+name: Docker Hub overview
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'docs/dockerhub.md'
+      - '.github/workflows/dockerhub-overview.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dockerhub-overview
+  cancel-in-progress: false
+
+jobs:
+  overview:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - name: Publish Docker Hub overview
+        uses: peter-evans/dockerhub-description@1b9a80c056b620d92cedb9d9b5a223409c68ddfa # v5
+        with:
+          username: h4het
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+          repository: h4het/lesswatch
+          short-description: Self-hosted watch parties with synced playback, chat, voice, cameras, and a shared browser.
+          readme-filepath: docs/dockerhub.md
