@@ -56,7 +56,8 @@ services:
     container_name: ${NEKO_CONTAINER_NAME:-neko}
     profiles: ["neko"]
     restart: unless-stopped
-    mem_limit: ${NEKO_MEMORY_LIMIT:-3072m}
+    mem_limit: ${NEKO_MEMORY_LIMIT:-2560m}
+    memswap_limit: ${NEKO_MEMORY_SWAP_LIMIT:-3584m}
     mem_reservation: ${NEKO_MEMORY_RESERVATION:-1024m}
     shm_size: "2gb"
     cap_add:

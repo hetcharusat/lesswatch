@@ -98,7 +98,7 @@ curl -fsSL https://raw.githubusercontent.com/hetcharusat/lesswatch/main/install.
 bash install.sh
 ```
 
-The installer launches `deploy.sh` to configure Docker, ports, modules, and domain or tunnel setup. It performs privileged system configuration and may create a **4 GB swap file** on low-memory hosts. Review the scripts before running them on an existing server.
+The installer launches `deploy.sh` to configure Docker, ports, modules, and domain or tunnel setup. On Linux VMs with less than 8 GiB RAM and no swap, every installer checks for at least 3 GiB free disk and adds **2 GiB emergency swap**, persistent after reboot. Existing swap is preserved; managed/container environments such as Cloud Shell are skipped. Set `LESSWATCH_SKIP_SWAP=1` to opt out. Review the scripts before running them on an existing server.
 
 By default, installation uses `~/lesswatch`. Existing non-Git folders are preserved and the launcher stops instead of replacing them. To choose another location:
 
@@ -163,17 +163,20 @@ The app manages Neko through the Docker socket and stops it after three minutes 
 
 **Use Interact (720p30) for responsive interaction on a two-core server.** Watch keeps 1080p60 with an ultrafast 14 Mbps encoder; Interact uses ultrafast H.264 at 1.8 Mbps to reduce CPU load and network queues. At the same FPS, 1080p has 2.25 times as many pixels to process and needs more CPU and bandwidth. A configured refresh rate is a target, not a guarantee of delivered frames.
 
-The current `.env.example` allows Neko **3072 MiB** of memory. **That exceeds the budget of a 2 GB VPS shared with the app and LiveKit.** A constrained-host starting point to measure is:
+Compose and `.env.example` cap Neko at **2560 MiB RAM**, with **3584 MiB total RAM plus swap** when the host has swap. This leaves more room for the app and OS on a 4 GB VM. Existing explicit `.env` limits remain in effect. **These defaults still exceed the budget of a 2 GB VPS shared with the app and LiveKit.** A constrained-host starting point to measure is:
 
 ```dotenv
 NEKO_DESKTOP_SCREEN=1280x720@30
 NEKO_MEMORY_LIMIT=1400m
+NEKO_MEMORY_SWAP_LIMIT=2424m
 NEKO_MEMORY_RESERVATION=768m
 ```
 
 Heavy pages can exceed this limit and restart Neko. Monitor the whole host, close unnecessary tabs, and avoid simultaneous transcoding. If it cannot sustain the workload, try `1024x576@60` for motion or `1280x720@30` for lower frame-processing demand.
 
 `shm_size: 2gb` is a shared-memory ceiling, not preallocated RAM. Swap may help with memory exhaustion, but swapping during playback can cause stalls.
+
+For an existing VM, run `sudo bash scripts/ensure-memory.sh` after updating the checkout. A Docker image pull cannot configure host swap. Recreate Neko with Compose to apply changed limits; this disconnects active browser sessions. Memory protection cannot prevent an EC2 Stop command or an AWS infrastructure interruption.
 
 Apply environment changes and inspect resource use:
 
@@ -244,7 +247,7 @@ See [`.env.example`](.env.example) for the full template.
 | `CADDY_DOMAIN`, `CADDY_EMAIL` | HTTPS domain and certificate contact. |
 | `NEKO_URL`, `NEKO_CONTAINER_NAME`, `NEKO_IMAGE` | Neko upstream, managed container name, and image. |
 | `NEKO_DESKTOP_SCREEN` | Resolution and refresh rate, such as `1280x720@30`. |
-| `NEKO_MEMORY_LIMIT`, `NEKO_MEMORY_RESERVATION` | Neko hard memory limit and soft reservation. |
+| `NEKO_MEMORY_LIMIT`, `NEKO_MEMORY_RESERVATION`, `NEKO_MEMORY_SWAP_LIMIT` | Neko RAM cap, soft reservation, and total RAM plus swap cap. |
 | `NEKO_NAT1TO1` | Advertised address for applicable Neko NAT deployments. |
 | `VAULT_SECRET` | Optional vault-key override; otherwise the instance generates a key. |
 | `SUBDL_API_KEY` | Optional subtitle-search API key. |

@@ -2,6 +2,8 @@
 # Shared prerequisite for the shell installer and both Node installer entry points.
 set -euo pipefail
 
+bash "$(dirname "${BASH_SOURCE[0]}")/ensure-memory.sh"
+
 if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
   echo 'Docker Engine and Compose are ready.'
   exit 0
