@@ -34,7 +34,7 @@ cd lesswatch
 cp .env.example .env
 ```
 
-Edit `.env`: set unique `LIVEKIT_API_SECRET` and `VAULT_SECRET` values, and keep `LESSWATCH_IMAGE=h4het/lesswatch:latest`. For example, use `openssl rand -hex 32` to generate each secret separately.
+Edit `.env`: set unique `LIVEKIT_API_SECRET` and `VAULT_SECRET` values, and uncomment or add `LESSWATCH_IMAGE=h4het/lesswatch:latest`. For example, use `openssl rand -hex 32` to generate each secret separately.
 
 ```bash
 docker compose pull watch-together livekit
