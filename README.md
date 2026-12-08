@@ -98,6 +98,14 @@ Run the production launcher directly:
 curl -fsSL https://raw.githubusercontent.com/hetcharusat/lesswatch/main/install.sh | bash
 ```
 
+For your own domain, point its DNS to the VM, allow inbound TCP 80 and 443, and pass the hostname explicitly:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/hetcharusat/lesswatch/main/install.sh | bash -s -- --domain watch.example.com
+```
+
+The installer saves the domain as `CADDY_DOMAIN` in `.env`, starts Caddy automatically, and verifies both local certificate-backed HTTPS and the public health endpoint before reporting success. Updates reuse the saved domain. New interactive VM installs also offer an optional domain prompt; leaving it blank uses temporary access. Cloud Shell uses its tunnel instead of custom-domain HTTPS. A domain cannot be inferred from an IP address: DNS changes alone do not configure a reverse proxy or certificate.
+
 Or download it before running:
 
 ```bash

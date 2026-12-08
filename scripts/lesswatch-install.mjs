@@ -19,6 +19,8 @@
  *       LW_LOCAL=http://...   local URL (default http://localhost:8080)
  */
 import readline from 'node:readline';
+import { createInterface as createDomainPrompt } from 'node:readline/promises';
+import { selectInstallerDomain, saveInstallerDomain, startInstallerDomain } from './installer-domain.mjs';
 import os from 'node:os';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
@@ -166,6 +168,7 @@ async function generateEnvironment(log, s) {
   const targetPort = defaultPort();
 
   setEnvVar('PORT', targetPort);
+  envContent = saveInstallerDomain(envContent, state.domain);
   setEnvVar('LIVEKIT_API_KEY', 'watchtogether');
   setEnvVar('LIVEKIT_API_SECRET', livekitSecret);
   setEnvVar('VAULT_SECRET', vaultSecret);
@@ -433,7 +436,20 @@ async function prepareDownloader(log, s) {
   log('Downloader storage directories and permissions verified.');
 }
 
+async function configureDomain(log, s) {
+  if (state.domain) {
+    if (TARGETS[state.target]?.id === 'cloud') throw new Error('Custom-domain HTTPS requires a VM with inbound TCP 80/443. Use a temporary tunnel in Cloud Shell.');
+    state.publicUrl = await startInstallerDomain({ domain: state.domain, log });
+  } else log('No domain configured; using the selected direct-access or temporary-tunnel mode.');
+  s.progress = 100;
+}
+
 async function startTunnel(log, s) {
+  if (state.domain) {
+    log('Using the verified domain; no temporary tunnel will replace its URL.');
+    s.progress = 100;
+    return;
+  }
   const tunnelOn = state.modules[2] ?? true;
   const isCloud = TARGETS[state.target]?.id === 'cloud';
   const targetPort = defaultPort();
@@ -480,6 +496,7 @@ const STAGES = [
   { id: 'build', label: 'Build LESSWATCH services', cmd: 'docker compose build', exec: buildServices, sim: 2800 },
   { id: 'neko', label: 'Pull Chromium image', cmd: 'docker compose pull neko', exec: provisionNeko, sim: 1400, feature: 'neko' },
   { id: 'aria', label: 'Prepare downloader', cmd: 'mkdir -p downloads data', exec: prepareDownloader, sim: 800, feature: 'aria' },
+  { id: 'domain', label: 'Configure domain HTTPS', cmd: 'docker compose --profile caddy up -d caddy', exec: configureDomain, sim: 600 },
   { id: 'tunnel', label: 'Public HTTPS tunnel', cmd: 'sh scripts/tunnel.sh', exec: startTunnel, sim: 1200, feature: 'tunnel' },
 ];
 
@@ -733,7 +750,7 @@ const state = {
   modules: MODULES.map((m) => m.on),
   flash: {}, toast: null,
   stages: [], current: 0, shown: 0, logs: [], started: 0, finishedAt: 0,
-  pendingDone: false, doneT: 0, error: '', publicUrl: '', plain: false,
+  pendingDone: false, doneT: 0, error: '', publicUrl: '', domain: '', plain: false,
   cpu: Array(120).fill(0.05), mem: Array(120).fill(0.2), cpuV: 0.05, lastSample: 0,
   confetti: null, quitting: false,
   fullLogs: false, logScroll: 0,
@@ -1678,6 +1695,22 @@ async function main() {
   process.env.LC_ALL = process.env.LC_ALL || 'en_US.UTF-8';
   // Tell the terminal to use UTF-8 character set (xterm ESC % G sequence)
   out.write('\x1b%G');
+
+  if (REAL) {
+    state.domain = await selectInstallerDomain({
+      args: process.argv.slice(2), environment: process.env,
+      envContent: fs.existsSync('.env') ? fs.readFileSync('.env', 'utf8') : '',
+      prompt: isTTY && !isCloudShell ? async question => {
+        const terminal = createDomainPrompt({ input: inp, output: out });
+        try { return await terminal.question(question); } finally { terminal.close(); }
+      } : undefined
+    });
+    if (state.domain) {
+      process.env.CADDY_DOMAIN = state.domain;
+      process.env.LW_URL = `https://${state.domain}`;
+      console.log(`Domain selected: https://${state.domain} (will be saved when installation runs).`);
+    }
+  }
 
   if (!isTTY) {
     console.log('Non-interactive terminal detected. Running automated installation pipeline...');

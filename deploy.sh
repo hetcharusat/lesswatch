@@ -525,7 +525,49 @@ ENABLE_TUNNEL=false
 ENABLE_LIVEKIT=true
 [ "$LIVEKIT_ON" = "0" ] && ENABLE_LIVEKIT=false
 
-CUSTOM_DOMAIN=""
+CUSTOM_DOMAIN="${LESSWATCH_DOMAIN:-${CADDY_DOMAIN:-}}"
+if [ -z "$CUSTOM_DOMAIN" ] && [ -f .env ]; then
+  CUSTOM_DOMAIN=$(sed -n 's/^CADDY_DOMAIN=//p' .env | tail -n 1)
+  CUSTOM_DOMAIN="${CUSTOM_DOMAIN%\"}"; CUSTOM_DOMAIN="${CUSTOM_DOMAIN#\"}"
+  CUSTOM_DOMAIN="${CUSTOM_DOMAIN%\'}"; CUSTOM_DOMAIN="${CUSTOM_DOMAIN#\'}"
+fi
+DOMAIN_ARGS=("$@")
+for ((domain_i=0; domain_i<${#DOMAIN_ARGS[@]}; domain_i++)); do
+  case "${DOMAIN_ARGS[$domain_i]}" in
+    --domain)
+      CUSTOM_DOMAIN="${DOMAIN_ARGS[$((domain_i+1))]:-}"
+      if [ -z "$CUSTOM_DOMAIN" ] || [[ "$CUSTOM_DOMAIN" == --* ]]; then
+        echo '--domain requires a hostname, e.g. --domain watch.example.com' >&2; exit 1
+      fi
+      ;;
+    --domain=*)
+      CUSTOM_DOMAIN="${DOMAIN_ARGS[$domain_i]#--domain=}"
+      [ -n "$CUSTOM_DOMAIN" ] || { echo '--domain requires a hostname.' >&2; exit 1; }
+      ;;
+  esac
+done
+[ "$CUSTOM_DOMAIN" != ':80' ] || CUSTOM_DOMAIN=""
+if [ -z "$CUSTOM_DOMAIN" ] && [ "$PLATFORM_CHOICE" -ne 1 ] && [ -t 0 ]; then
+  read -r -p 'Domain for HTTPS (Enter for a temporary tunnel): ' CUSTOM_DOMAIN
+fi
+CUSTOM_DOMAIN="${CUSTOM_DOMAIN#https://}"; CUSTOM_DOMAIN="${CUSTOM_DOMAIN#http://}"
+CUSTOM_DOMAIN="${CUSTOM_DOMAIN%/}"
+if [ -n "$CUSTOM_DOMAIN" ]; then
+  if [ "$PLATFORM_CHOICE" -eq 1 ]; then
+    echo 'Custom-domain HTTPS requires a VM with inbound TCP 80/443; use a tunnel in Cloud Shell.' >&2; exit 1
+  fi
+  if [[ ! "$CUSTOM_DOMAIN" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?\.[A-Za-z][A-Za-z0-9-]*$ ]] ||
+     [[ "$CUSTOM_DOMAIN" == *..* ]] || [ "${#CUSTOM_DOMAIN}" -gt 253 ]; then
+    echo 'Use a domain such as watch.example.com, without a path, port, or wildcard.' >&2; exit 1
+  fi
+  IFS='.' read -r -a DOMAIN_LABELS <<< "$CUSTOM_DOMAIN"
+  for domain_label in "${DOMAIN_LABELS[@]}"; do
+    if [[ ! "$domain_label" =~ ^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?$ ]] || [ "${#domain_label}" -gt 63 ]; then
+      echo 'Invalid domain label.' >&2; exit 1
+    fi
+  done
+  ENABLE_TUNNEL=false
+fi
 
 # ------------------------------------------------------------------------------
 # 5. SYSTEM TUNING & DEPENDENCIES
@@ -668,6 +710,23 @@ if [ -n "$CUSTOM_DOMAIN" ] && [ "$PLATFORM_CHOICE" -ne 1 ]; then
 fi
 
 spin_cmd "Compiling & launching Watch Together services" "$DOCKER_CMD"
+
+if [ -n "$CUSTOM_DOMAIN" ]; then
+  domain_ready=false
+  domain_deadline=$((SECONDS + 180))
+  while [ "$SECONDS" -lt "$domain_deadline" ]; do
+    if curl --max-time 5 -fsS --resolve "${CUSTOM_DOMAIN}:443:127.0.0.1" "https://${CUSTOM_DOMAIN}/api/health" 2>/dev/null | grep -q '"status":"healthy"' &&
+       curl --max-time 5 -fsS "https://${CUSTOM_DOMAIN}/api/health" 2>/dev/null | grep -q '"status":"healthy"'; then
+      domain_ready=true; break
+    fi
+    echo 'Waiting for domain DNS routing and a valid HTTPS certificate...'
+    sleep 2
+  done
+  if [ "$domain_ready" != true ]; then
+    echo 'Domain HTTPS is not ready. Check DNS A/AAAA, inbound TCP 80/443, and docker compose logs --tail=80 caddy.' >&2
+    exit 1
+  fi
+fi
 
 # If Neko enabled, pre-warm asynchronously for on-demand or with live progress for always-running
 if [ "$ENABLE_NEKO" = true ]; then
