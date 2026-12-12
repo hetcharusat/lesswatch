@@ -10,6 +10,7 @@ import { AvatarUploadModal } from './components/AvatarUploadModal';
 import SetupWizard from './components/SetupWizard';
 import AdminPanel from './components/AdminPanel';
 import { io } from 'socket.io-client';
+import { socketSessionAuth } from './utils/session.mjs';
 import './styles/pink.css';
 
 function pathToView(path) {
@@ -112,7 +113,8 @@ export default function App() {
   };
 
   useEffect(() => {
-    const socket = io({ path: '/api/v1/sync/' });
+    if (!currentUser || !authToken) return;
+    const socket = io({ path: '/api/v1/sync/', auth: socketSessionAuth });
     socket.on('user:avatar_changed', ({ username, avatar }) => {
       setCurrentUser((prev) => {
         if (!prev) return prev;
@@ -146,7 +148,7 @@ export default function App() {
       });
     });
     return () => socket.disconnect();
-  }, []);
+  }, [currentUser?.id, authToken]);
 
   // Sync browser back/forward buttons with active view
   useEffect(() => {
@@ -172,6 +174,7 @@ export default function App() {
 
   // Global real-time listener for live status
   useEffect(() => {
+    if (!currentUser || !authToken) return;
     let isMounted = true;
     async function checkLive() {
       try {
@@ -184,6 +187,7 @@ export default function App() {
 
     const socket = io({
       path: '/api/v1/sync',
+      auth: socketSessionAuth,
       transports: ['websocket', 'polling']
     });
     socket.on('live:update', (data) => {
@@ -196,7 +200,7 @@ export default function App() {
       clearInterval(interval);
       socket.disconnect();
     };
-  }, []);
+  }, [currentUser?.id, authToken]);
 
   function handleLogout() {
     const token = authToken || localStorage.getItem('wt_token');

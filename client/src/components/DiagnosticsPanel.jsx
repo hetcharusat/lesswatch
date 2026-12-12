@@ -77,6 +77,7 @@ function StatusBadge({ status }) {
 
 export default function DiagnosticsPanel({
   authToken = null,
+  setupToken = '',
   isSetupMode = false,
   nekoEnabled = true,
   onToggleNeko = null,
@@ -149,6 +150,7 @@ export default function DiagnosticsPanel({
 
     const headers = {};
     if (authToken) headers.Authorization = `Bearer ${authToken}`;
+    if (setupToken) headers['x-setup-token'] = setupToken;
 
     // 1. Server hardware, storage, binary, Docker & LiveKit check
     let diagData = null;
@@ -222,7 +224,7 @@ export default function DiagnosticsPanel({
     }
     checksRunningRef.current = false;
     setLoading(false);
-  }, [authToken, probeWebSocket]);
+  }, [authToken, setupToken, probeWebSocket]);
 
   useEffect(() => {
     runAllChecks();

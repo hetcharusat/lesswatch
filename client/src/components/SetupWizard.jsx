@@ -13,6 +13,7 @@ export default function SetupWizard({ initialConfig, onComplete, isPreview = fal
   const [adminName, setAdminName] = useState('');
   const [adminEmail, setAdminEmail] = useState('');
   const [adminPassword, setAdminPassword] = useState('');
+  const [setupToken, setSetupToken] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
@@ -57,6 +58,7 @@ export default function SetupWizard({ initialConfig, onComplete, isPreview = fal
   ].filter(Boolean).length;
 
   const validateStep1 = () => {
+    if (!isPreview && initialConfig?.setupTokenRequired && !setupToken.trim()) return 'Enter the one-time setup key from the server.';
     if (!instanceName.trim()) return 'Instance name is required.';
     return '';
   };
@@ -64,7 +66,7 @@ export default function SetupWizard({ initialConfig, onComplete, isPreview = fal
   const validateStep3 = () => {
     if (!adminName.trim()) return 'Admin display name is required.';
     if (!adminEmail.trim()) return 'Admin username or email is required.';
-    if (!adminPassword || adminPassword.length < 4) return 'Password must be at least 4 characters.';
+    if (!adminPassword || adminPassword.length < 8) return 'Admin password must be at least 8 characters.';
     if (adminPassword !== confirmPassword) return 'Passwords do not match.';
     return '';
   };
@@ -118,6 +120,7 @@ export default function SetupWizard({ initialConfig, onComplete, isPreview = fal
           adminName: adminName.trim(),
           adminEmail: adminEmail.trim(),
           adminPassword,
+          setupToken: setupToken.trim(),
           allowPublicSignup,
           quickLoginEnabled,
           quickLoginMode,
@@ -140,7 +143,7 @@ export default function SetupWizard({ initialConfig, onComplete, isPreview = fal
 
   const getPasswordStrength = (pass) => {
     if (!pass) return { score: 0, label: '', color: '#fce7f3' };
-    if (pass.length < 4) return { score: 25, label: 'Too short (min 4)', color: '#f87171' };
+    if (pass.length < 8) return { score: 25, label: 'Too short (min 8)', color: '#f87171' };
     if (pass.length < 7) return { score: 50, label: 'Fair strength', color: '#fbbf24' };
     const hasMixed = /[A-Z]/.test(pass) && /[0-9]/.test(pass);
     if (pass.length >= 8 && hasMixed) return { score: 100, label: 'Strong & secure', color: '#10b981' };
@@ -255,6 +258,14 @@ export default function SetupWizard({ initialConfig, onComplete, isPreview = fal
               </p>
             </div>
 
+            {!isPreview && initialConfig?.setupTokenRequired && (
+              <div className="setup-flow-feature-box">
+                <label className="setup-flow-label" htmlFor="wt-setup-key">One-time setup key</label>
+                <input id="wt-setup-key" type="password" className="setup-flow-input" value={setupToken}
+                  onChange={event => setSetupToken(event.target.value)} autoComplete="off" />
+                <p>The server owner can read this key from the data/.setup-token file. It is removed after setup.</p>
+              </div>
+            )}
             <div className="setup-flow-feature-box">
               <label className="setup-flow-label" htmlFor="wt-instance-name">
                 <Server size={14} style={{ display: 'inline', marginRight: 6, verticalAlign: -2 }} />
@@ -356,6 +367,7 @@ export default function SetupWizard({ initialConfig, onComplete, isPreview = fal
 
             <DiagnosticsPanel
               isSetupMode
+              setupToken={setupToken.trim()}
               nekoEnabled={modules.neko}
               onToggleNeko={(val) => {
                 nekoTouchedRef.current = true;

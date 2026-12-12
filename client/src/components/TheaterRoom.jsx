@@ -1,6 +1,8 @@
 import React, { useState, useEffect, useRef, useCallback, memo } from 'react';
 import ReactDOM from 'react-dom';
 import { io } from 'socket.io-client';
+import { socketSessionAuth } from '../utils/session.mjs';
+import { installIdleSurface } from '../utils/idleSurface.mjs';
 import Hls from 'hls.js';
 import { createPeerNegotiation } from '../utils/peerNegotiation.mjs';
 import {
@@ -24,6 +26,7 @@ import {
 } from 'lucide-react';
 import { CreateRoomModal } from './CreateRoomModal';
 import { ChatSidebar } from './ChatSidebar';
+import { SharedBrowserToolbar } from './SharedBrowserToolbar';
 import { UserAvatar } from './JojoAvatar';
 import { PoufPlayer } from './PoufPlayer';
 import { TheaterWelcome } from './TheaterWelcome';
@@ -3196,6 +3199,7 @@ export function TheaterRoom({ roomId = 'lounge', currentProfile, appConfig = nul
   useEffect(() => {
     const s = io({
       path: '/api/v1/sync',
+      auth: socketSessionAuth,
       transports: ['websocket', 'polling'],
       reconnection: true,
       reconnectionAttempts: 25,
@@ -3208,11 +3212,14 @@ export function TheaterRoom({ roomId = 'lounge', currentProfile, appConfig = nul
       .replace(/^(jotaro|jolyne|joyeline)\s+/i, '')
       .trim() || 'Guest';
 
-    s.emit('room:join', {
-      roomId,
-      username: cleanName,
-      color: currentProfile.color,
-      avatar: currentProfile.avatar
+    // Each reconnect has a new server socket and must restore room membership.
+    s.on('connect', () => {
+      s.emit('room:join', {
+        roomId,
+        username: cleanName,
+        color: currentProfile.color,
+        avatar: currentProfile.avatar
+      });
     });
 
     s.on('room:initial_state', (state) => {
@@ -4567,6 +4574,25 @@ export function TheaterRoom({ roomId = 'lounge', currentProfile, appConfig = nul
   const [isTheaterFullscreen, setIsTheaterFullscreen] = useState(false);
   const [isTopBarHovered, setIsTopBarHovered] = useState(false);
   const nekoIframeRef = useRef(null);
+  const [nekoDocument, setNekoDocument] = useState(null);
+  const [isNekoViewerIdle, setIsNekoViewerIdle] = useState(false);
+
+  useEffect(() => {
+    if (activePlayerType !== 'neko' || !isTheaterFullscreen) return;
+    const root = theaterCanvasRef.current;
+    const iframeRoot = nekoDocument?.documentElement;
+    return installIdleSurface({
+      sources: [root, nekoDocument],
+      isBlocked: () => chatOpen || isTopBarHovered || Boolean(
+        root?.querySelector('button:focus-visible, input:focus, [role="dialog"]') ||
+        nekoDocument?.querySelector('[role="dialog"], [role="menu"][data-state="open"], button:focus-visible')
+      ),
+      onChange: idle => {
+        setIsNekoViewerIdle(idle);
+        iframeRoot?.classList.toggle('lesswatch-viewer-idle', idle);
+      }
+    });
+  }, [activePlayerType, isTheaterFullscreen, nekoDocument, chatOpen, isTopBarHovered]);
 
   // Synchronize Theater Fullscreen State (HTML5 Element & F11 Window Fullscreen)
   const captureFsMorphSource = useCallback((dir) => {
@@ -4835,6 +4861,20 @@ export function TheaterRoom({ roomId = 'lounge', currentProfile, appConfig = nul
       const doc = iframe.contentDocument;
       const win = iframe.contentWindow;
       if (!doc || !win) return;
+      setNekoDocument(doc);
+      // The iframe owns its cursor and Neko's native video controls. Parent
+      // cursor rules cannot cross this document boundary.
+      if (!doc.getElementById('lesswatch-viewer-style')) {
+        const style = doc.createElement('style');
+        style.id = 'lesswatch-viewer-style';
+        style.textContent = `
+          .lesswatch-viewer-idle, .lesswatch-viewer-idle * { cursor: none !important; }
+          .lesswatch-viewer-idle [data-testid="player"] ~ ul { visibility: hidden; pointer-events: none; }
+          .lesswatch-viewer-idle [data-testid="player"] canvas:has(+ textarea) { visibility: hidden; }
+          .lesswatch-viewer-idle video::-webkit-media-controls { display: none !important; }
+        `;
+        doc.head.appendChild(style);
+      }
 
       // Auto-click any connect/play/join overlay button inside Neko if present
       const autoClickOverlay = () => {
@@ -5326,7 +5366,7 @@ export function TheaterRoom({ roomId = 'lounge', currentProfile, appConfig = nul
   }
 
   // Floating Party Webcam Grid Dock
-  function renderPartyWebcamGrid() {
+  function renderPartyWebcamGrid(slot = 'stage') {
     const hasLocalVideo = Boolean(isCameraEnabled && localVideoTrack);
     const myId = socketRef.current?.id || '';
 
@@ -5357,18 +5397,21 @@ export function TheaterRoom({ roomId = 'lounge', currentProfile, appConfig = nul
 
     // 1. If user chose to Hide: render the tiny floating glass button pill at corner
     if (isWebcamHidden) {
+      if (activePlayerType === 'neko' && slot !== 'toolbar') return null;
       return (
         <button
           type="button"
-          className="wt-webcam-hidden-trigger"
+          className={`wt-webcam-hidden-trigger ${slot === 'toolbar' ? 'neko-toolbar-button is-toolbar' : ''}`}
           onClick={() => setIsWebcamHidden(false)}
           title="Click to show webcam"
+          aria-label={`Show cameras (${totalCount})`}
         >
           <Camera size={13} color="#ff5ea5" />
           <span className="wt-webcam-hidden-count">{totalCount}</span>
         </button>
       );
     }
+    if (slot === 'toolbar') return null;
 
     // Direct card click-and-drag with free movement and magnetic edge snapping on release (Zero-Lag Direct DOM Transform)
     const handleCardPointerDown = (e) => {
@@ -6775,7 +6818,7 @@ export function TheaterRoom({ roomId = 'lounge', currentProfile, appConfig = nul
         {/* Video Canvas */}
         <div
           ref={theaterCanvasRef}
-          className="theater-canvas"
+          className={`theater-canvas ${isNekoViewerIdle ? 'is-viewer-idle' : ''}`}
           onClick={() => {
             setChatOpen(false);
             setShowSubtitlePopover(false);
@@ -6848,43 +6891,11 @@ export function TheaterRoom({ roomId = 'lounge', currentProfile, appConfig = nul
                   />
                 )}
 
-                {/* Compact controls stay available on top hover in fullscreen. */}
-                <div
-                  className="neko-toolbar"
-                  onMouseEnter={() => setIsTopBarHovered(true)}
-                  onMouseLeave={() => setIsTopBarHovered(false)}
-                  style={{
-                    position: isTheaterFullscreen ? 'absolute' : 'relative',
-                    transform: (isTheaterFullscreen && !isTopBarHovered) ? 'translateY(-100%)' : 'translateY(0)',
-                    opacity: (isTheaterFullscreen && !isTopBarHovered) ? 0 : 1,
-                    pointerEvents: (isTheaterFullscreen && !isTopBarHovered) ? 'none' : 'auto'
-                  }}
-                >
-                  <div className="neko-mode-switch" role="group" aria-label="Shared browser streaming mode" aria-busy={nekoModeBusy}>
-                    <button type="button" aria-pressed={nekoMode === 'interact'} disabled={!isNekoReady || nekoModeBusy} onClick={() => changeNekoMode('interact')} title="720p at 30 fps. Low delay. Click again to reconnect the stream.">
-                      <Zap size={13} aria-hidden="true" /><span>Interact</span>
-                    </button>
-                    <button type="button" aria-pressed={nekoMode === 'watch'} disabled={!isNekoReady || nekoModeBusy} onClick={() => changeNekoMode('watch')} title="1080p at 60 fps. Higher quality encoding.">
-                      <Film size={13} aria-hidden="true" /><span>Watch</span>
-                    </button>
-                  </div>
-                  <span className="neko-toolbar-progress" role="status">{nekoModeBusy ? 'Switching…' : ''}</span>
-                  <div className="neko-toolbar-actions">
-                    <button type="button" className="neko-toolbar-button" onClick={handleReloadNeko} title="Reconnect the viewer without closing browser tabs" aria-label="Reload browser frame">
-                      <RotateCcw size={14} aria-hidden="true" /><span>Reload</span>
-                    </button>
-                    <button type="button" className="neko-toolbar-button" onClick={handleResetNeko} title="Close all browser tabs" aria-label="Reset browser tabs">
-                      <X size={14} aria-hidden="true" /><span>Reset tabs</span>
-                    </button>
-                    <button type="button" className="neko-toolbar-button" onClick={toggleVideoFullscreen} title={isTheaterFullscreen ? 'Exit fullscreen' : 'Fullscreen'} aria-label={isTheaterFullscreen ? 'Exit fullscreen' : 'Fullscreen'} aria-pressed={isTheaterFullscreen}>
-                      {isTheaterFullscreen ? <Minimize size={14} aria-hidden="true" /> : <Maximize size={14} aria-hidden="true" />}<span>{isTheaterFullscreen ? 'Exit fullscreen' : 'Fullscreen'}</span>
-                    </button>
-                    <span className="neko-toolbar-divider" aria-hidden="true" />
-                    <button type="button" className="neko-toolbar-button neko-toolbar-stop" onClick={handleStopNeko} title="Exit and stop the shared browser for everyone" aria-label="Exit and stop shared browser">
-                      <Power size={14} aria-hidden="true" /><span>Stop browser</span>
-                    </button>
-                  </div>
-                </div>
+                <SharedBrowserToolbar mode={nekoMode} busy={nekoModeBusy} ready={isNekoReady}
+                  fullscreen={isTheaterFullscreen} revealed={isTopBarHovered} onRevealChange={setIsTopBarHovered}
+                  onModeChange={changeNekoMode} onReload={handleReloadNeko} onReset={handleResetNeko}
+                  onFullscreen={toggleVideoFullscreen} onStop={handleStopNeko}
+                  cameraControl={renderPartyWebcamGrid('toolbar')} />
                 {nekoModeError && <div role="alert" style={{ padding: '4px 12px', fontSize: '12px', color: '#fda4af' }}>{nekoModeError}</div>}
                 {!isNekoReady ? (
                   <div style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: '1rem', background: '#0e0813', padding: '1rem', overflow: 'hidden' }}>

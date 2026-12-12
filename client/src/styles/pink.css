@@ -7397,7 +7397,47 @@ body.in-chit-chat-mode header {
   scrollbar-gutter: stable;
   scrollbar-width: thin;
   scrollbar-color: rgba(244, 114, 182, 0.34) transparent;
+  overscroll-behavior: contain;
+  scroll-behavior: auto;
 }
+
+.wchat-v2 .wchat-feed-content {
+  display: flex;
+  flex-direction: column;
+  flex: 0 0 auto;
+  min-width: 0;
+  gap: 3px;
+  padding-bottom: 4px;
+}
+
+.wchat-v2 .wchat-feed-content > * { flex-shrink: 0; }
+
+.wchat-v2 .wchat-jump-latest {
+  position: absolute;
+  inset-inline-start: 50%;
+  bottom: 12px;
+  transform: translateX(-50%);
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  width: max-content;
+  max-width: calc(100% - 24px);
+  min-height: 34px;
+  padding: 7px 12px;
+  border: 1px solid rgba(244, 114, 182, .32);
+  border-radius: 999px;
+  background: rgba(40, 23, 43, .94);
+  backdrop-filter: blur(12px);
+  color: #ffe2f0;
+  font: 600 12px/1.2 'Outfit', sans-serif;
+  cursor: pointer;
+  box-shadow: 0 5px 15px rgba(0, 0, 0, .22);
+}
+.wchat-v2 .wchat-jump-latest:hover { background: #4b2940; }
+.wchat-v2 .wchat-jump-latest:focus-visible { outline: 2px solid #f9a8d4; outline-offset: 3px; }
+.wchat-v2 .wchat-new-count { border-radius: 999px; padding: 2px 6px; background: #f9a8d4; color: #3b142d; font-variant-numeric: tabular-nums; }
+.wchat-v2.wchat-light .wchat-jump-latest { background: rgba(255, 246, 250, .96); color: #702346; border-color: #e8abc9; }
 
 .wchat-v2.wchat-light .wchat-feed {
   scrollbar-color: rgba(219, 39, 119, 0.3) transparent;
@@ -11251,6 +11291,22 @@ body.in-chit-chat-mode .wt-webcam-hidden-trigger {
 }
 .neko-toolbar .neko-mode-switch button:disabled { opacity: .55; cursor: wait; }
 .neko-toolbar-actions { display: flex; align-items: center; gap: 6px; margin-left: auto; }
+.neko-toolbar-actions { flex-wrap: wrap; min-width: 0; }
+.neko-toolbar .wt-webcam-hidden-trigger.is-toolbar {
+  position: static;
+  inset: auto;
+  z-index: auto;
+  animation: none;
+  transform: none;
+  backdrop-filter: none;
+  box-shadow: none;
+}
+.neko-toolbar .wt-webcam-hidden-trigger.is-toolbar .wt-webcam-hidden-count { display: inline; }
+.theater-canvas.is-viewer-idle,
+.theater-canvas.is-viewer-idle *,
+.pouf-player-container.is-viewer-idle,
+.pouf-player-container.is-viewer-idle * { cursor: none !important; }
+.pouf-player-container.is-viewer-idle video::-webkit-media-controls { display: none !important; }
 .neko-toolbar-progress { font-size: 11px; color: #d6afc8; }
 .neko-toolbar-progress:empty { display: none; }
 .neko-toolbar-divider { width: 1px; height: 16px; background: rgba(244,114,182,.16); margin: 0 3px; }

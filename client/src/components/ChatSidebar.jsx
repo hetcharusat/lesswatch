@@ -1,7 +1,8 @@
-import React, { useState, useEffect, useLayoutEffect, useRef } from 'react';
+import React, { useState, useRef } from 'react';
+import { useChatScroll } from '../utils/useChatScroll';
 import { UserAvatar } from './JojoAvatar';
 import { ClayChat, ClayUsers, ClayClose, ClayCheck, ClayClock, ClayArrow, ClayHeart, ClaySparkle } from './ClayIcons';
-import { Send, Smile, Sun, Moon, PanelRightClose, X, Check, CheckCheck, Plus, Minus, RotateCcw } from 'lucide-react';
+import { Send, Smile, Sun, Moon, PanelRightClose, X, Check, CheckCheck, Plus, Minus, RotateCcw, ArrowDown } from 'lucide-react';
 import { GiphyPicker } from './GiphyPicker';
 
 const DEFAULT_QUICK_EMOJIS = ['❤️', '🔥', '😂', '🥺', '👏', '🎉', '🍿', '😍', '💀', '✨', '😭', '💯'];
@@ -56,72 +57,10 @@ export function ChatSidebar({
     });
   };
 
-  const messagesEndRef = useRef(null);
-  const chatContainerRef = useRef(null);
   const inputRef = useRef(null);
-  const prevMsgCountRef = useRef(0);
-  const isNearBottomRef = useRef(true);
-
-  // Track if user is scrolling up to read history or staying at the bottom
-  const handleScroll = () => {
-    const el = chatContainerRef.current;
-    if (!el) return;
-    const distanceToBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-    isNearBottomRef.current = distanceToBottom < 120;
-  };
-
-  const scrollFeedToBottomInstant = () => {
-    const el = chatContainerRef.current;
-    if (!el) return;
-    el.scrollTop = el.scrollHeight;
-  };
-
-  // Synchronously snap to newest messages before first paint when opening chat or switching to Chat tab
-  useLayoutEffect(() => {
-    if (isOpen && !isCollapsed && activeTab === 'chat') {
-      onMarkSeen?.();
-      isNearBottomRef.current = true;
-      prevMsgCountRef.current = messages.length;
-      scrollFeedToBottomInstant();
-    }
-  }, [isOpen, isCollapsed, activeTab]);
-
-  // Safety post-layout snap so GIFs/animations never leave scroll short of newest messages
-  useEffect(() => {
-    if (isOpen && !isCollapsed && activeTab === 'chat') {
-      scrollFeedToBottomInstant();
-      const rafId = requestAnimationFrame(scrollFeedToBottomInstant);
-      const settleTimer = setTimeout(scrollFeedToBottomInstant, 140);
-      return () => {
-        cancelAnimationFrame(rafId);
-        clearTimeout(settleTimer);
-      };
-    }
-    return undefined;
-  }, [isOpen, isCollapsed, activeTab]);
-
-  // Auto-mark seen and smart scroll for incoming messages
-  useEffect(() => {
-    if (isOpen && !isCollapsed) {
-      const prevCount = prevMsgCountRef.current;
-      prevMsgCountRef.current = messages.length;
-
-      // Only auto-scroll down if user was already near the bottom or it's their own newly sent message
-      if (messages.length > prevCount) {
-        onMarkSeen?.();
-        const lastMsg = messages[messages.length - 1];
-        const isMyMsg = (lastMsg?.sender || '').toLowerCase() === (currentProfile?.name || '').toLowerCase();
-        if (isNearBottomRef.current || isMyMsg) {
-          const el = chatContainerRef.current;
-          if (el) {
-            el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
-          } else {
-            messagesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
-          }
-        }
-      }
-    }
-  }, [messages.length, isOpen, isCollapsed]);
+  const { feedRef, contentRef, handleFeedScroll, jumpToLatest, awayFromLatest, newMessageCount } = useChatScroll({
+    visible: isOpen && !isCollapsed && !isClosing && activeTab === 'chat', messages, currentProfile, onMarkSeen
+  });
 
   function handleSubmit(e) {
     e.preventDefault();
@@ -279,12 +218,6 @@ export function ChatSidebar({
 
   function toggleSysGroup(groupId) {
     setExpandedSysGroups((prev) => ({ ...prev, [groupId]: !prev[groupId] }));
-  }
-
-  function handleFeedScroll(e) {
-    const el = e.currentTarget;
-    if (!el) return;
-    isNearBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
   }
 
   function renderUsersPanel() {
@@ -527,7 +460,7 @@ export function ChatSidebar({
       <div className="wchat-stage">
         {activeTab === 'chat' ? (
           <div
-            ref={chatContainerRef}
+            ref={feedRef}
             className="wchat-feed"
             onScroll={handleFeedScroll}
             onClick={() => {
@@ -536,6 +469,7 @@ export function ChatSidebar({
               if (showQuickEmojiManager) setShowQuickEmojiManager(false);
             }}
           >
+            <div ref={contentRef} className="wchat-feed-content">
             {messages.length === 0 ? (
               <div className="wchat-users-empty">
                 <ClayHeart size={32} />
@@ -573,9 +507,6 @@ export function ChatSidebar({
                           src={msg.image}
                           alt="GIF"
                           loading="lazy"
-                          onLoad={() => {
-                            if (isNearBottomRef.current) scrollFeedToBottomInstant();
-                          }}
                         />
                       )}
                       {msg.text && <div style={{ padding: msg.image ? '4px 6px 2px' : 0 }}>{msg.text}</div>}
@@ -594,10 +525,17 @@ export function ChatSidebar({
                 );
               })
             )}
-            <div ref={messagesEndRef} className="wchat-end" />
+            </div>
           </div>
         ) : (
           <div className="wchat-panel-users">{renderUsersPanel()}</div>
+        )}
+        {activeTab === 'chat' && awayFromLatest && (
+          <button type="button" className="wchat-jump-latest" onClick={jumpToLatest}>
+            <ArrowDown size={14} aria-hidden="true" />
+            <span>Jump to latest</span>
+            {newMessageCount > 0 && <span className="wchat-new-count">{newMessageCount > 99 ? '99+' : newMessageCount}</span>}
+          </button>
         )}
       </div>
 

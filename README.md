@@ -82,6 +82,8 @@ docker compose up -d --build
 
 Open **http://localhost:3000** or `http://YOUR_SERVER_IP:3000`. Complete the setup wizard to create the first administrator, name your instance, and select its modules.
 
+On a fresh installation, the wizard requires the one-time owner key from the server. Retrieve it locally with `docker compose exec watch-together cat /app/data/.setup-token` (or read `data/.setup-token` when running Node directly). Keep it private. It is removed after setup. Administrators always sign in with a password; optional passwordless quick login applies to members.
+
 The default stack starts the app and LiveKit. Module switches in the admin panel control app features; Compose profiles control which optional containers are created.
 
 ### 3. Invite your people

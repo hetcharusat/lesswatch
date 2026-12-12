@@ -3,6 +3,7 @@ import { GlassSurface } from './GlassSurface';
 import { SeekTimeline } from './SeekTimeline';
 import { FilmGrain } from './FilmGrain';
 import { PlayerMenu, PlayerSlider } from './PlayerMenu';
+import { installIdleSurface } from '../utils/idleSurface.mjs';
 import {
   ClayPlay,
   ClayPause,
@@ -354,7 +355,6 @@ export function PoufPlayer({
   const cuesRef = useRef([]);
 
   // Control Timers & Dragging
-  const hideControlsTimerRef = useRef(null);
   const isDraggingScrubberRef = useRef(false);
 
   // Derive clean filename & direct stream URL
@@ -1195,13 +1195,19 @@ export function PoufPlayer({
     }
   }
 
-  function handleMouseMove() {
+  useEffect(() => {
     setShowControls(true);
-    if (hideControlsTimerRef.current) clearTimeout(hideControlsTimerRef.current);
-    if (isLocked || (localPlaying && !showSettingsMenu && !showSubMenu)) {
-      hideControlsTimerRef.current = setTimeout(() => setShowControls(false), isLocked ? 2200 : 3500);
-    }
-  }
+    if (!localPlaying && !isLocked) return;
+    const root = containerRef.current;
+    return installIdleSurface({
+      sources: [root],
+      delay: isLocked ? 2200 : 3500,
+      isBlocked: () => showSettingsMenu || showSubMenu || isDraggingScrubberRef.current || Boolean(
+        root?.querySelector('.pouf-hud-overlay:hover, button:focus-visible, input:focus-visible')
+      ),
+      onChange: idle => setShowControls(!idle)
+    });
+  }, [localPlaying, isLocked, showSettingsMenu, showSubMenu]);
 
   // Quick CC Toggle on Control Bar
   const handleToggleCC = () => {
@@ -1547,9 +1553,7 @@ export function PoufPlayer({
   return (
     <div
       ref={containerRef}
-      className={`pouf-player-container player-liquid-glass ${isFullscreen ? 'pouf-fullscreen' : ''} ${className}`}
-      onMouseMove={handleMouseMove}
-      onMouseLeave={() => localPlaying && !showSettingsMenu && !showSubMenu && setShowControls(false)}
+      className={`pouf-player-container player-liquid-glass ${isFullscreen ? 'pouf-fullscreen' : ''} ${!showControls ? 'is-viewer-idle' : ''} ${className}`}
       style={{
         position: 'relative',
         width: '100%',
@@ -1599,7 +1603,7 @@ export function PoufPlayer({
           objectFit: forcedRatio ? 'cover' : aspectRatio,
           filter: pictureFilter,
           background: '#000000',
-          cursor: isLocked ? 'default' : 'pointer'
+          cursor: !showControls ? 'none' : isLocked ? 'default' : 'pointer'
         }}
       />
 

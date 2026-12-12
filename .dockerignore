@@ -36,3 +36,6 @@ test_login.json
 *.heapsnapshot
 *.cpuprofile
 **/__pycache__
+output
+tmp
+client/tests

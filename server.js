@@ -1,10 +1,21 @@
 const express = require('express');
 const http = require('http');
+const net = require('node:net');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
 const crypto = require('crypto');
-const { spawn, exec } = require('child_process');
+const { spawn, execFile } = require('child_process');
+const { Readable } = require('node:stream');
+const { fetchPublic, resolvePublicUrl, readLimitedBody, startPublicProxy } = require('./scripts/public-fetch.cjs');
+let publicProxyPromise;
+const mediaProxyUrl = async () => {
+  if (!publicProxyPromise) publicProxyPromise = startPublicProxy().catch(error => { publicProxyPromise = null; throw error; });
+  return (await publicProxyPromise).url;
+};
+const { SESSION_COOKIE, SESSION_TTL_MS, MEDIA_INPUT_OPTIONS, resolveContainedPath, requestOriginAllowed,
+  readSessionToken, setSessionCookie, protectAsyncRoutes, createAuthRateLimit,
+  loadSetupToken, secretMatches } = require('./scripts/security.cjs');
 const cors = require('cors');
 const multer = require('multer');
 const { createProxyMiddleware } = require('http-proxy-middleware');
@@ -66,7 +77,23 @@ async function checkLivekitAvailable() {
 }
 
 const app = express();
+protectAsyncRoutes(app);
 const server = http.createServer(app);
+
+const PUBLIC_API_PATHS = new Set(['/api/health', '/api/setup/status', '/api/setup/complete',
+  '/api/auth/bootstrap', '/api/auth/login', '/api/auth/register', '/api/auth/quick-login', '/api/auth/me', '/api/auth/logout', '/api/extension/download']);
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'same-origin');
+  const credentialHeader = !!(req.headers.authorization || req.headers['x-auth-token']);
+  if (!requestOriginAllowed(req, credentialHeader) && req.method !== 'OPTIONS') return res.status(403).json({ error: 'Cross-origin request denied.' });
+  const route = req.path.replace(/\/+$/, '') || '/';
+  const protectedPath = /^(?:\/api(?:\/|$)|\/neko(?:\/|$)|\/ws(?:\/|$))/.test(route);
+  if (!protectedPath || PUBLIC_API_PATHS.has(route) || route.startsWith('/api/avatars/') || req.method === 'OPTIONS') return next();
+  res.setHeader('Cache-Control', 'private, no-store');
+  if (!appConfig?.setupCompleted && route.startsWith('/api/system/diagnostics') && secretMatches(req.headers['x-setup-token'], initialSetupToken)) return next();
+  return requireAuth(req, res, next);
+});
 
 // Global safety crash guards
 process.on('unhandledRejection', (reason, promise) => {
@@ -502,11 +529,30 @@ const io = new Server(server, {
   allowEIO3: true,
   pingTimeout: 30000,
   pingInterval: 10000,
-  transports: ['websocket', 'polling']
+  transports: ['websocket', 'polling'],
+  maxHttpBufferSize: 64 * 1024
+});
+
+io.use((socket, next) => {
+  const provided = socket.handshake.auth?.token;
+  const request = { ...socket.request, headers: { ...socket.request.headers } };
+  if (typeof provided === 'string' && provided) request.headers.authorization = `Bearer ${provided}`;
+  const user = getAuthUser(request);
+  if (!user) return next(new Error('Authentication required'));
+  socket.data.authUser = user;
+  socket.data.sessionRequest = request;
+  socket.use(([event, data], proceed) => {
+    if (!getAuthUser(request)) { socket.disconnect(true); return proceed(new Error('Session expired or revoked')); }
+    if (data !== undefined && (data === null || typeof data !== 'object' || Array.isArray(data))) return proceed(new Error('Invalid event payload'));
+    if (event === 'room:join' && (typeof data?.roomId !== 'string' || data.roomId.length > 100)) return proceed(new Error('Invalid room'));
+    if (event === 'chat:send_message' && ((data?.text != null && typeof data.text !== 'string') || (data?.text?.length || 0) > 4000)) return proceed(new Error('Invalid message'));
+    proceed();
+  });
+  next();
 });
 
 io.engine.on('connection_error', (err) => {
-  console.log('⚡ Socket Engine event:', err.code, err.message, err.req?.url);
+  console.log('⚡ Socket Engine event:', err.code, err.message, err.req?.url?.split('?')[0]);
 });
 
 // Setup file uploads for subtitles, torrents, and videos (Supporting up to 100GB uploads)
@@ -515,8 +561,7 @@ const storage = multer.diskStorage({
     let targetDir = DOWNLOADS_DIR;
     const folder = (req.body && req.body.folder) || (req.query && req.query.folder);
     if (folder) {
-      const safeFolder = String(folder).replace(/(\.\.[\/\\])+/g, '').replace(/^[\\\/]+/, '');
-      targetDir = path.join(DOWNLOADS_DIR, safeFolder);
+      try { targetDir = getSafePath(String(folder)); } catch (error) { return cb(error); }
     }
     if (!fs.existsSync(targetDir)) {
       try { fs.mkdirSync(targetDir, { recursive: true }); } catch (err) { return cb(err); }
@@ -525,11 +570,11 @@ const storage = multer.diskStorage({
   },
   filename: (req, file, cb) => {
     let safeName = (file.originalname || 'upload.mp4').replace(/[^a-zA-Z0-9._-]/g, '_');
+    if (safeName === '.' || safeName === '..') return cb(Object.assign(new Error('Invalid file name.'), { status: 400 }));
     const folder = (req.body && req.body.folder) || (req.query && req.query.folder);
     let targetDir = DOWNLOADS_DIR;
     if (folder) {
-      const safeFolder = String(folder).replace(/(\.\.[\/\\])+/g, '').replace(/^[\\\/]+/, '');
-      targetDir = path.join(DOWNLOADS_DIR, safeFolder);
+      try { targetDir = getSafePath(String(folder)); } catch (error) { return cb(error); }
     }
     let candidate = safeName;
     let counter = 1;
@@ -545,20 +590,22 @@ const storage = multer.diskStorage({
 const upload = multer({
   storage,
   limits: {
-    fileSize: 100 * 1024 * 1024 * 1024 // 100 GB max file size
+    fileSize: 100 * 1024 * 1024 * 1024, // 100 GB max file size
+    fields: 16, fieldSize: 16384, files: 1, parts: 18
   }
 });
 
-app.use(cors({
-  origin: true,
-  credentials: true
-}));
+app.use(cors((req, done) => done(null, {
+  origin: requestOriginAllowed(req, !!req.headers.authorization) ? true : false,
+  credentials: requestOriginAllowed(req),
+  allowedHeaders: ['Content-Type', 'Authorization', 'x-auth-token', 'x-setup-token', 'Range']
+})));
 app.use((req, res, next) => {
-  const origin = req.headers.origin || '*';
-  res.header('Access-Control-Allow-Origin', origin);
-  res.header('Access-Control-Allow-Credentials', 'true');
+  const origin = req.headers.origin;
+  if (origin && requestOriginAllowed(req, !!req.headers.authorization)) res.header('Access-Control-Allow-Origin', origin);
+  if (requestOriginAllowed(req)) res.header('Access-Control-Allow-Credentials', 'true');
   res.header('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
-  res.header('Access-Control-Allow-Headers', 'Origin, X-Requested-With, Content-Type, Accept, Authorization, x-auth-token');
+  res.header('Access-Control-Allow-Headers', 'Origin, X-Requested-With, Content-Type, Accept, Authorization, x-auth-token, x-setup-token');
   if (req.method === 'OPTIONS') {
     return res.sendStatus(200);
   }
@@ -566,6 +613,14 @@ app.use((req, res, next) => {
 });
 app.use(express.json({ limit: '15mb' }));
 app.use(express.urlencoded({ extended: true, limit: '15mb' }));
+app.use((req, res, next) => {
+  for (const name of ['password', 'adminPassword']) {
+    const value = req.body?.[name];
+    if (value !== undefined && (typeof value !== 'string' || value.length > 1024)) return res.status(400).json({ error: 'Invalid password input.' });
+  }
+  next();
+});
+app.use(['/api/auth/login', '/api/auth/register', '/api/auth/quick-login', '/api/setup/complete'], createAuthRateLimit());
 
 app.use('/api/avatars', express.static(AVATARS_DIR, { maxAge: '1h' }));
 
@@ -744,6 +799,9 @@ if (configExistsOnDisk) {
   usersData = { users: [] };
 }
 
+const initialSetupToken = appConfig.setupCompleted ? null : loadSetupToken(DATA_DIR);
+if (initialSetupToken) console.log(`🔐 First-run setup requires the key in ${path.join(DATA_DIR, '.setup-token')}`);
+
 function getVaultKey() {
   if (process.env.VAULT_SECRET) {
     return crypto.createHash('sha256').update(process.env.VAULT_SECRET).digest();
@@ -860,7 +918,8 @@ try {
   const savedSessions = loadJSON(SESSIONS_FILE, {});
   for (const [t, u] of Object.entries(savedSessions)) {
     if (u && u.id && usersData.users.some(dbU => dbU.id === u.id)) {
-      activeSessions.set(t, u);
+      if (u.sessionExpiresAt && u.sessionExpiresAt <= Date.now()) continue;
+      activeSessions.set(t, { ...u, sessionExpiresAt: u.sessionExpiresAt || Date.now() + SESSION_TTL_MS });
     }
   }
 } catch (e) { }
@@ -869,6 +928,7 @@ function persistSessions() {
   try {
     const obj = {};
     for (const [t, u] of activeSessions.entries()) {
+      if (!u.sessionExpiresAt) u.sessionExpiresAt = Date.now() + SESSION_TTL_MS;
       obj[t] = u;
     }
     saveJSON(SESSIONS_FILE, obj, 0o600);
@@ -886,6 +946,9 @@ function revokeUserSessions(userId) {
   if (removed > 0) {
     persistSessions();
     io.emit('auth:session_revoked', { userId });
+    for (const socket of io.sockets.sockets.values()) {
+      if (socket.data.authUser?.id === userId) socket.disconnect(true);
+    }
   }
   return removed;
 }
@@ -895,19 +958,16 @@ function generateToken() {
 }
 
 function getAuthUser(req) {
-  const authHeader = req.headers.authorization || req.headers['x-auth-token'];
-  let token = '';
-  if (authHeader) {
-    token = String(authHeader).replace(/^Bearer\s+/i, '').trim();
-  } else if (req.query?.token) {
-    token = String(req.query.token).trim();
-  }
+  const token = readSessionToken(req);
 
   if (!token || !activeSessions.has(token)) {
     return null;
   }
 
   const sessionUser = activeSessions.get(token);
+  if (sessionUser.sessionExpiresAt && sessionUser.sessionExpiresAt <= Date.now()) {
+    activeSessions.delete(token); persistSessions(); return null;
+  }
   const dbUser = usersData.users.find(u => u.id === sessionUser?.id);
   if (!dbUser) {
     activeSessions.delete(token);
@@ -955,10 +1015,11 @@ app.get('/api/health', (req, res) => {
 // --------------------------------------------------------------------------
 let aria2Process = null;
 const ARIA2_PORT = 6800;
+const ARIA2_SECRET = crypto.randomBytes(32).toString('hex');
 
 function startAria2Daemon() {
   // Check if aria2c is installed
-  exec('aria2c --version', (err) => {
+  execFile('aria2c', ['--version'], (err) => {
     if (err) {
       console.log('ℹ️ aria2c binary not detected on this machine. Direct torrent/aria downloads will use HTTP/webtorrent fallback.');
       return;
@@ -967,14 +1028,15 @@ function startAria2Daemon() {
     const args = [
       '--enable-rpc=true',
       `--rpc-listen-port=${ARIA2_PORT}`,
-      '--rpc-listen-all=true',
-      '--rpc-allow-origin-all=true',
+      '--rpc-listen-all=false',
+      '--rpc-allow-origin-all=false',
+      `--rpc-secret=${ARIA2_SECRET}`,
       '--rpc-max-request-size=100M',
       `--dir=${DOWNLOADS_DIR}`,
       '--max-connection-per-server=16',
       '--split=16',
       '--min-split-size=1M',
-      '--check-certificate=false',
+      '--check-certificate=true',
       '--user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
       '--allow-overwrite=true',
       '--auto-file-renaming=true',
@@ -1012,7 +1074,7 @@ async function callAria2(method, params = []) {
         jsonrpc: '2.0',
         id: `aria-${Date.now()}`,
         method,
-        params
+        params: [`token:${ARIA2_SECRET}`, ...params]
       }),
       signal: AbortSignal.timeout(5000)
     });
@@ -1227,6 +1289,10 @@ app.post('/api/livekit/token', express.json(), async (req, res) => {
   if (!roomId || !identity) {
     return res.status(400).json({ error: 'roomId and identity required' });
   }
+  const memberSocket = io.sockets.sockets.get(identity);
+  if (!memberSocket || memberSocket.data.authUser?.id !== req.authUser?.id || !memberSocket.rooms.has(roomId)) {
+    return res.status(403).json({ error: 'Join this room with your authenticated connection before requesting voice access.' });
+  }
   try {
     const at = new AccessToken(LIVEKIT_API_KEY, LIVEKIT_API_SECRET, {
       identity,
@@ -1296,12 +1362,15 @@ app.get('/api/network-status', (req, res) => {
 // 4.2 SETUP WIZARD, AUTHENTICATION & ADMIN VAULT
 // --------------------------------------------------------------------------
 app.get('/api/setup/status', (req, res) => {
-  res.json(getPublicConfig());
+  res.json({ ...getPublicConfig(), setupTokenRequired: !appConfig.setupCompleted });
 });
 
 app.post('/api/setup/complete', (req, res) => {
   if (appConfig.setupCompleted) {
     return res.status(403).json({ error: 'Setup has already been completed. Use the Admin Panel to modify settings.' });
+  }
+  if (!secretMatches(req.headers['x-setup-token'] || req.body?.setupToken, initialSetupToken)) {
+    return res.status(403).json({ error: 'The one-time setup key from the server is required.' });
   }
 
   const {
@@ -1318,8 +1387,8 @@ app.post('/api/setup/complete', (req, res) => {
   if (!adminName || !String(adminName).trim() || !adminEmail || !String(adminEmail).trim() || !adminPassword) {
     return res.status(400).json({ error: 'Admin name, email/username, and password are required.' });
   }
-  if (String(adminPassword).length < 4) {
-    return res.status(400).json({ error: 'Admin password must be at least 4 characters.' });
+  if (String(adminPassword).length < 8 || String(adminPassword).length > 1024) {
+    return res.status(400).json({ error: 'Admin password must be between 8 and 1024 characters.' });
   }
 
   const cleanName = String(adminName).trim();
@@ -1363,6 +1432,7 @@ app.post('/api/setup/complete', (req, res) => {
   const safeUser = sanitizeUser(adminUser);
   activeSessions.set(token, safeUser);
   persistSessions();
+  try { fs.unlinkSync(path.join(DATA_DIR, '.setup-token')); } catch {}
 
   if (!appConfig.modules.neko) {
     stopNeko().catch(() => { });
@@ -1370,6 +1440,7 @@ app.post('/api/setup/complete', (req, res) => {
     startNeko().catch(() => {});
   }
 
+  setSessionCookie(req, res, token);
   res.json({ success: true, token, user: safeUser, config: getPublicConfig() });
 });
 
@@ -1408,6 +1479,7 @@ app.post('/api/auth/quick-login', (req, res) => {
   }
 
   const user = usersData.users.find(u => u.id === userId);
+  if (user?.role === 'admin') return res.status(403).json({ error: 'Administrator accounts require a password.' });
   if (!user || user.quickLoginVisible === false) {
     return res.status(404).json({ error: 'Quick-Login profile not found or hidden.' });
   }
@@ -1417,6 +1489,7 @@ app.post('/api/auth/quick-login', (req, res) => {
   activeSessions.set(token, safeUser);
   persistSessions();
 
+  setSessionCookie(req, res, token);
   res.json({ success: true, token, user: safeUser });
 });
 
@@ -1471,6 +1544,7 @@ app.post('/api/auth/register', (req, res) => {
   activeSessions.set(token, safeUser);
   persistSessions();
 
+  setSessionCookie(req, res, token);
   res.json({ success: true, token, user: safeUser });
 });
 
@@ -1520,22 +1594,27 @@ app.post('/api/auth/login', (req, res) => {
   activeSessions.set(token, safeUser);
   persistSessions();
 
+  setSessionCookie(req, res, token);
   res.json({ success: true, token, user: safeUser });
 });
 
 app.get('/api/auth/me', (req, res) => {
   const user = getAuthUser(req);
   if (!user) return res.status(401).json({ error: 'Not authenticated' });
+  setSessionCookie(req, res, readSessionToken(req));
   res.json({ success: true, user, config: getPublicConfig() });
 });
 
 app.post('/api/auth/logout', (req, res) => {
-  const authHeader = req.headers.authorization || req.headers['x-auth-token'];
-  if (authHeader) {
-    const token = String(authHeader).replace(/^Bearer\s+/i, '').trim();
+  const token = readSessionToken(req);
+  if (token) {
     activeSessions.delete(token);
     persistSessions();
+    for (const socket of io.sockets.sockets.values()) {
+      if (readSessionToken(socket.data.sessionRequest || socket.request) === token) socket.disconnect(true);
+    }
   }
+  res.clearCookie(SESSION_COOKIE, { path: '/', httpOnly: true, sameSite: 'lax' });
   res.json({ success: true });
 });
 
@@ -1843,10 +1922,8 @@ app.post('/api/user/avatar', (req, res) => {
 // 4.4 Unified Downloads API (Aria2c BitTorrent + yt-dlp Stream Engine)
 function hasDownloadAccess(req) {
   const user = getAuthUser(req);
-  return (
+  return !!user && (
     user?.role === 'admin' ||
-    !appConfig.setupCompleted ||
-    (usersData?.users?.length || 0) <= 1 ||
     appConfig.allowUserDownloads !== false
   );
 }
@@ -1940,6 +2017,8 @@ app.post('/api/downloads/add', requireDownloadAccess, async (req, res) => {
   const cleanUrl = url.trim();
   const media = detectMediaType(cleanUrl);
   const isMagnet = cleanUrl.startsWith('magnet:?');
+  if (!isMagnet) await resolvePublicUrl(cleanUrl);
+  const proxy = await mediaProxyUrl();
   const isTorrent = cleanUrl.endsWith('.torrent') || cleanUrl.includes('.torrent?');
   const isDirectFile = /\.(mp4|mkv|avi|mov|wmv|flv|webm|ts|m4v|mp3|m4a|aac|wav|flac|zip|tar|gz|iso)($|\?)/i.test(cleanUrl);
   const isStreamSite = !isMagnet && !isTorrent && !isDirectFile;
@@ -1964,15 +2043,15 @@ app.post('/api/downloads/add', requireDownloadAccess, async (req, res) => {
 
     console.log(`🎬 [Downloader] Spawning yt-dlp task ${gid} for: ${cleanUrl}`);
     const ytProcess = spawn('yt-dlp', [
+      '--proxy', proxy,
       '--newline',
       '--progress',
       '--no-playlist',
       '--no-warnings',
-      '--no-check-certificates',
       '-f', 'bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best',
       '-P', DOWNLOADS_DIR,
       '-o', '%(title)s.%(ext)s',
-      cleanUrl
+      '--', cleanUrl
     ]);
     task.process = ytProcess;
 
@@ -2018,7 +2097,9 @@ app.post('/api/downloads/add', requireDownloadAccess, async (req, res) => {
   // 2. Direct HTTP/HTTPS or Magnet Links -> aria2c with auto-fallback to yt-dlp
   const ariaOptions = {
     dir: DOWNLOADS_DIR,
-    'check-certificate': 'false',
+    'check-certificate': 'true',
+    'all-proxy': proxy,
+    'no-proxy': '',
     header: 'User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36'
   };
 
@@ -2047,14 +2128,14 @@ app.post('/api/downloads/add', requireDownloadAccess, async (req, res) => {
     customDownloads.set(gid, task);
 
     const ytProcess = spawn('yt-dlp', [
+      '--proxy', proxy,
       '--newline',
       '--progress',
       '--no-playlist',
       '--no-warnings',
-      '--no-check-certificates',
       '-P', DOWNLOADS_DIR,
       '-o', '%(title)s.%(ext)s',
-      cleanUrl
+      '--', cleanUrl
     ]);
     task.process = ytProcess;
 
@@ -2215,8 +2296,8 @@ function processAudioQueue() {
 
   const tempPath = path.join(AUDIO_TRACKS_CACHE, `tmp_${Date.now()}_${cacheKey}`);
   // 1. Blazing fast stream copy first (0.5s for AAC/M4A)
-  const copyCmd = `ffmpeg -y -i "${filePath}" -vn -sn -dn -map 0:a:${track} -c:a copy -movflags +faststart "${tempPath}"`;
-  exec(copyCmd, { timeout: 30000 }, (err) => {
+  const copyCmd = ['-y', '-i', filePath, '-vn', '-sn', '-dn', '-map', `0:a:${track}`, '-c:a', 'copy', '-movflags', '+faststart', tempPath];
+  execFile('ffmpeg', [...MEDIA_INPUT_OPTIONS, ...copyCmd], { timeout: 30000 }, (err) => {
     if (!err && fs.existsSync(tempPath) && fs.statSync(tempPath).size > 1000) {
       try {
         fs.renameSync(tempPath, cachedPath);
@@ -2231,8 +2312,8 @@ function processAudioQueue() {
     }
     if (fs.existsSync(tempPath)) try { fs.unlinkSync(tempPath); } catch { }
     // 2. AAC transcode with 10-minute timeout so large 3h movies finish reliably!
-    const transcodeCmd = `ffmpeg -y -i "${filePath}" -vn -sn -dn -map 0:a:${track} -c:a aac -b:a 128k -ac 2 -threads 2 -movflags +faststart "${tempPath}"`;
-    exec(transcodeCmd, { timeout: 600000 }, (tErr) => {
+    const transcodeCmd = ['-y', '-i', filePath, '-vn', '-sn', '-dn', '-map', `0:a:${track}`, '-c:a', 'aac', '-b:a', '128k', '-ac', '2', '-threads', '2', '-movflags', '+faststart', tempPath];
+    execFile('ffmpeg', [...MEDIA_INPUT_OPTIONS, ...transcodeCmd], { timeout: 600000 }, (tErr) => {
       isAudioProcessing = false;
       if (tErr || !fs.existsSync(tempPath) || fs.statSync(tempPath).size === 0) {
         if (fs.existsSync(tempPath)) try { fs.unlinkSync(tempPath); } catch { }
@@ -2299,7 +2380,7 @@ function probeMediaFile(filePath, relPath = '') {
   const relTarget = cacheKey;
 
   return new Promise((resolve) => {
-    exec(`ffprobe -v quiet -print_format json -show_format -show_streams "${filePath}"`, { timeout: 10000 }, (err, stdout) => {
+    execFile('ffprobe', [...MEDIA_INPUT_OPTIONS, '-v', 'quiet', '-print_format', 'json', '-show_format', '-show_streams', filePath], { timeout: 10000 }, (err, stdout) => {
       if (err || !stdout) return resolve({ audioTracks: [], subtitles: [], duration: 0, needsTranscode: false });
       try {
         const data = JSON.parse(stdout);
@@ -2411,13 +2492,7 @@ function probeMediaFile(filePath, relPath = '') {
 
 // Helper for safe path resolution within DOWNLOADS_DIR
 function getSafePath(relativePath = '') {
-  const decoded = decodeURIComponent(relativePath).replace(/\\/g, '/');
-  const safe = path.normalize(decoded).replace(/^(\.\.[\/\\])+/, '').replace(/^\/+/, '');
-  const resolved = path.resolve(DOWNLOADS_DIR, safe);
-  if (!resolved.startsWith(DOWNLOADS_DIR)) {
-    return DOWNLOADS_DIR;
-  }
-  return resolved;
+  return resolveContainedPath(DOWNLOADS_DIR, relativePath);
 }
 
 // Smart fallback file finder: if direct path is missing (e.g. moved in/out of subfolder), searches DOWNLOADS_DIR by filename
@@ -2434,6 +2509,7 @@ function resolveExistingMediaFile(relativePath = '') {
     try {
       const items = fs.readdirSync(dir, { withFileTypes: true });
       for (const item of items) {
+        if (item.isSymbolicLink()) continue;
         const fullPath = path.join(dir, item.name);
         if (item.isDirectory()) {
           const found = scanDir(fullPath);
@@ -2451,7 +2527,7 @@ function resolveExistingMediaFile(relativePath = '') {
 }
 
 function getAllSubfolders(baseDir, currentRel = '') {
-  const dir = path.join(baseDir, currentRel);
+  const dir = resolveContainedPath(baseDir, currentRel);
   const result = [{ name: '📁 / (Root)', path: '' }];
 
   function scan(current) {
@@ -2489,6 +2565,7 @@ app.get('/api/library', async (req, res) => {
     const mediaFiles = [];
 
     for (const ent of entries) {
+      if (ent.isSymbolicLink()) continue;
       const fullPath = path.join(targetDir, ent.name);
       const relPath = path.relative(DOWNLOADS_DIR, fullPath).replace(/\\/g, '/');
 
@@ -2538,7 +2615,7 @@ app.get('/api/library', async (req, res) => {
       allFolders
     });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    res.status(err.status || 500).json({ error: err.status ? err.message : 'Unable to read the media library.' });
   }
 });
 
@@ -2739,8 +2816,9 @@ app.get(['/api/media/subtitles/:filename/:streamIndex.vtt', '/api/media/subtitle
 
   const streamNum = parseInt(streamIndex, 10);
   const tempSubFile = path.join(SUBS_CACHE_DIR, `tmp_${Date.now()}_${safeHash}.vtt`);
-  const cmd = `ffmpeg -y -vn -an -i "${filePath}" -map 0:${streamNum} -f webvtt "${tempSubFile}"`;
-  exec(cmd, { timeout: 120000 }, (err) => {
+  if (!Number.isSafeInteger(streamNum) || streamNum < 0) return res.status(400).json({ error: 'Invalid subtitle stream.' });
+  const cmd = ['-y', '-vn', '-an', '-i', filePath, '-map', `0:${streamNum}`, '-f', 'webvtt', tempSubFile];
+  execFile('ffmpeg', [...MEDIA_INPUT_OPTIONS, ...cmd], { timeout: 120000 }, (err) => {
     if (err || !fs.existsSync(tempSubFile) || fs.statSync(tempSubFile).size === 0) {
       if (fs.existsSync(tempSubFile)) try { fs.unlinkSync(tempSubFile); } catch { }
       return res.send('WEBVTT\n\n');
@@ -2791,9 +2869,10 @@ app.post(['/api/library/rename', '/api/library/file/rename'], requireAdmin, (req
 // --------------------------------------------------------------------------
 // SUBDL DIRECT SEARCH & DOWNLOAD ENGINE
 // --------------------------------------------------------------------------
-const SUBDL_API_KEY = process.env.SUBDL_API_KEY || 'subdl_2Z1ERaBFDI4x4BViD-nRlK0ZrfpOV_-QzHNiyr9q1Lo';
+const SUBDL_API_KEY = process.env.SUBDL_API_KEY || '';
 
 app.get('/api/subtitles/search', async (req, res) => {
+  if (!SUBDL_API_KEY) return res.status(503).json({ error: 'Subtitle search requires SUBDL_API_KEY on the server.' });
   const rawQuery = (req.query.query || '').trim();
   const rawFileName = (req.query.filename || '').trim();
   const target = rawFileName || rawQuery;
@@ -2903,14 +2982,14 @@ app.post('/api/subtitles/download', async (req, res) => {
 
   try {
     const zipUrl = fileId.startsWith('http') ? fileId : `https://dl.subdl.com${fileId}`;
-    const downRes = await fetch(zipUrl);
+    const downRes = await fetchPublic(zipUrl);
 
     if (!downRes.ok) {
       console.warn('[SubDL] Download fetch failed:', downRes.status);
       return res.status(downRes.status).json({ error: 'Failed to download subtitle from SubDL' });
     }
 
-    const buf = await downRes.arrayBuffer();
+    const buf = await readLimitedBody(downRes, 20 * 1024 * 1024);
     let textContent = '';
     let isAss = false;
 
@@ -3081,7 +3160,7 @@ async function getStorageStatsAsync(targetPath) {
   if (direct) return direct;
 
   return new Promise((resolve) => {
-    exec(`df -k "${targetPath.replace(/"/g, '\\"')}"`, (err, stdout) => {
+    execFile('df', ['-k', '--', targetPath], (err, stdout) => {
       if (!err && stdout) {
         const lines = stdout.trim().split('\n');
         if (lines.length > 1) {
@@ -3199,7 +3278,7 @@ function probeHttpEndpoint(urlStr, timeoutMs = 2500) {
 }
 
 function canAccessDiagnostics(req) {
-  if (!appConfig?.setupCompleted) return true;
+  if (!appConfig?.setupCompleted) return secretMatches(req.headers['x-setup-token'], initialSetupToken);
   const user = getAuthUser(req);
   return user?.role === 'admin';
 }
@@ -3467,7 +3546,7 @@ function streamFileWithRanges(req, res, filePath, mimeType) {
         'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
         'Access-Control-Allow-Headers': 'Range, Accept-Encoding, Accept, Origin, Content-Type',
         'Access-Control-Expose-Headers': 'Content-Range, Accept-Ranges, Content-Length',
-        'Cache-Control': 'public, max-age=3600'
+        'Cache-Control': 'private, max-age=3600'
       };
 
       // Instant 1ms HEAD response: return headers immediately without initiating file stream
@@ -3495,7 +3574,7 @@ function streamFileWithRanges(req, res, filePath, mimeType) {
         'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
         'Access-Control-Allow-Headers': 'Range, Accept-Encoding, Accept, Origin, Content-Type',
         'Access-Control-Expose-Headers': 'Content-Range, Accept-Ranges, Content-Length',
-        'Cache-Control': 'public, max-age=3600'
+        'Cache-Control': 'private, max-age=3600'
       };
 
       if (req.method === 'HEAD') {
@@ -3552,7 +3631,7 @@ const pendingSegmentJobs = new Map();
 function buildSegmentFfmpegCmd(filePath, startTime, audioTrack, outputPath) {
   // Use -noaccurate_seek so FFmpeg aligns BOTH video and audio to the identical keyframe packet
   // with sub-frame accuracy (within 8ms). aresample=async=1000 guarantees audio never drifts.
-  return `ffmpeg -y -noaccurate_seek -ss ${startTime} -i "${filePath}" -t ${SEGMENT_DURATION} -map 0:v:0? -map 0:a:${audioTrack}? -c:v copy -c:a aac -b:a 192k -ac 2 -af "aresample=async=1000" -avoid_negative_ts make_zero -f mpegts "${outputPath}"`;
+  return ['-y', '-noaccurate_seek', '-ss', String(startTime), '-i', filePath, '-t', String(SEGMENT_DURATION), '-map', '0:v:0?', '-map', `0:a:${audioTrack}?`, '-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k', '-ac', '2', '-af', 'aresample=async=1000', '-avoid_negative_ts', 'make_zero', '-f', 'mpegts', outputPath];
 }
 
 function triggerPregenerate(filePath, safeHash, audioTrack, nextSegNum, totalSegments) {
@@ -3645,7 +3724,7 @@ app.get('/api/media/hls/*', async (req, res) => {
 
     if (fs.existsSync(cacheFilePath) && fs.statSync(cacheFilePath).size > 0) {
       res.setHeader('Content-Type', 'video/mp2t');
-      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.setHeader('Cache-Control', 'private, max-age=86400');
       res.setHeader('Access-Control-Allow-Origin', '*');
       fs.createReadStream(cacheFilePath).pipe(res);
       return;
@@ -3657,7 +3736,7 @@ app.get('/api/media/hls/*', async (req, res) => {
         await pendingSegmentJobs.get(jobKey);
         if (fs.existsSync(cacheFilePath) && fs.statSync(cacheFilePath).size > 0) {
           res.setHeader('Content-Type', 'video/mp2t');
-          res.setHeader('Cache-Control', 'public, max-age=86400');
+          res.setHeader('Cache-Control', 'private, max-age=86400');
           res.setHeader('Access-Control-Allow-Origin', '*');
           fs.createReadStream(cacheFilePath).pipe(res);
           return;
@@ -3668,7 +3747,7 @@ app.get('/api/media/hls/*', async (req, res) => {
     const jobPromise = new Promise((resolve, reject) => {
       const tempPath = path.join(HLS_CACHE_DIR, `tmp_${Date.now()}_${cacheFileName}`);
       const cmd = buildSegmentFfmpegCmd(filePath, startTime, audioTrack, tempPath);
-      exec(cmd, { timeout: 35000 }, (err) => {
+      execFile('ffmpeg', [...MEDIA_INPUT_OPTIONS, ...cmd], { timeout: 35000 }, (err) => {
         if (err || !fs.existsSync(tempPath) || fs.statSync(tempPath).size === 0) {
           if (fs.existsSync(tempPath)) try { fs.unlinkSync(tempPath); } catch { }
           return reject(err || new Error('Transcode failed'));
@@ -3688,7 +3767,7 @@ app.get('/api/media/hls/*', async (req, res) => {
       await jobPromise;
       pendingSegmentJobs.delete(jobKey);
       res.setHeader('Content-Type', 'video/mp2t');
-      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.setHeader('Cache-Control', 'private, max-age=86400');
       res.setHeader('Access-Control-Allow-Origin', '*');
       fs.createReadStream(cacheFilePath).pipe(res);
       triggerPregenerate(filePath, safeHash, audioTrack, segNum + 1);
@@ -3705,7 +3784,7 @@ app.get('/api/media/hls/*', async (req, res) => {
 
 // Serve Subtitles (.vtt / .srt)
 app.get('/api/media/subtitle/:filename', (req, res) => {
-  const filePath = path.join(DOWNLOADS_DIR, req.params.filename);
+  const filePath = getSafePath(req.params.filename);
   if (!fs.existsSync(filePath)) return res.status(404).send('Subtitle not found');
   res.setHeader('Content-Type', 'text/vtt; charset=utf-8');
   fs.createReadStream(filePath).pipe(res);
@@ -3747,6 +3826,7 @@ app.get(['/api/media/audio/:filename', '/api/media/audio/*'], async (req, res) =
   res.setHeader('Access-Control-Allow-Headers', 'Range, Accept-Encoding, Accept, Origin, Content-Type');
 
   const liveFfmpeg = spawn('ffmpeg', [
+    ...MEDIA_INPUT_OPTIONS,
     '-ss', String(ss),
     '-i', filePath,
     '-vn', '-sn', '-dn',
@@ -3931,8 +4011,9 @@ app.post('/api/media/process/start', async (req, res) => {
   // Extract subtitle tracks alongside output
   if (probe.subtitles?.length > 0) {
     probe.subtitles.slice(0, 5).forEach((sub, sIdx) => {
-      const subOut = path.join(dir, `${cleanBase}.H264.${sub.language || sIdx}.srt`);
-      exec(`ffmpeg -y -i "${filePath}" -map 0:s:${sIdx} "${subOut}"`, () => { });
+      const language = String(sub.language || sIdx).replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 24);
+      const subOut = path.join(dir, `${cleanBase}.H264.${language}.srt`);
+      execFile('ffmpeg', [...MEDIA_INPUT_OPTIONS, '-y', '-i', filePath, '-map', `0:s:${sIdx}`, subOut], () => { });
     });
   }
 
@@ -3941,6 +4022,7 @@ app.post('/api/media/process/start', async (req, res) => {
 
   // Spawn FFmpeg transcode: 5-second fast remux if already H.264, or multi-threaded ultrafast for HEVC
   const ffmpegArgs = [
+    ...MEDIA_INPUT_OPTIONS,
     '-y',
     '-i', filePath,
     '-map', '0:v:0',
@@ -4073,7 +4155,23 @@ app.post('/api/media/upload', (req, res) => {
     }
 
     const folder = (req.body && req.body.folder) || (req.query && req.query.folder) || '';
-    const safeRelPath = folder ? path.join(folder, req.file.filename).replace(/\\/g, '/') : req.file.filename;
+    let safeRelPath;
+    try {
+      const targetDir = getSafePath(String(folder));
+      if (path.resolve(req.file.destination) !== targetDir) {
+        fs.mkdirSync(targetDir, { recursive: true });
+        let candidate = req.file.filename, counter = 1;
+        const ext = path.extname(candidate), base = path.basename(candidate, ext);
+        while (fs.existsSync(path.join(targetDir, candidate))) candidate = `${base}_${counter++}${ext}`;
+        const destination = path.join(targetDir, candidate);
+        fs.renameSync(req.file.path, destination);
+        req.file.path = destination; req.file.filename = candidate;
+      }
+      safeRelPath = path.relative(DOWNLOADS_DIR, req.file.path).replace(/\\/g, '/');
+    } catch (error) {
+      try { fs.unlinkSync(req.file.path); } catch {}
+      return res.status(error.status || 500).json({ error: 'Invalid upload destination.' });
+    }
 
     console.log(`📁 [Media Upload] Successfully stored "${req.file.filename}" in ${folder || 'root'} (${(req.file.size / (1024 * 1024)).toFixed(2)} MB)`);
     res.json({
@@ -4099,13 +4197,14 @@ const chunkStorage = multer.diskStorage({
   filename: (req, file, cb) => {
     const uploadId = (req.body && req.body.uploadId) || (req.query && req.query.uploadId) || 'upload';
     const chunkIndex = (req.body && req.body.chunkIndex) || (req.query && req.query.chunkIndex) || '0';
-    const safeUploadId = String(uploadId).replace(/[^a-zA-Z0-9_-]/g, '_');
-    cb(null, `${safeUploadId}.chunk_${chunkIndex}`);
+    const safeUploadId = String(uploadId);
+    if (!/^[A-Za-z0-9_-]{1,100}$/.test(safeUploadId) || !/^\d{1,6}$/.test(String(chunkIndex))) return cb(Object.assign(new Error('Invalid upload metadata'), { status: 400 }));
+    cb(null, `${req.authUser.id.replace(/[^A-Za-z0-9_-]/g, '_')}_${crypto.randomBytes(16).toString('hex')}.chunk`);
   }
 });
 const chunkUpload = multer({
   storage: chunkStorage,
-  limits: { fileSize: 100 * 1024 * 1024 } // 100 MB per chunk
+  limits: { fileSize: 100 * 1024 * 1024, fields: 16, fieldSize: 16384, files: 1, parts: 18 } // 100 MB per chunk
 });
 
 app.post('/api/media/upload/chunk', (req, res) => {
@@ -4118,18 +4217,20 @@ app.post('/api/media/upload/chunk', (req, res) => {
       return res.status(400).json({ success: false, error: 'No chunk file received' });
     }
 
-    const uploadId = String(req.body.uploadId || '').replace(/[^a-zA-Z0-9_-]/g, '_');
+    const uploadId = String(req.body.uploadId || '');
     const filename = String(req.body.filename || 'video.mp4').replace(/[^a-zA-Z0-9._-]/g, '_');
-    const folder = String(req.body.folder || '').replace(/(\.\.[\/\\])+/g, '').replace(/^[\\\/]+/, '');
+    const folder = String(req.body.folder || '');
     const chunkIndex = parseInt(req.body.chunkIndex, 10);
     const totalChunks = parseInt(req.body.totalChunks, 10);
 
-    if (!uploadId || isNaN(chunkIndex) || isNaN(totalChunks) || totalChunks <= 0) {
+    if (!/^[A-Za-z0-9_-]{1,100}$/.test(uploadId) || !/^\d{1,6}$/.test(String(req.body.chunkIndex)) || !/^\d{1,6}$/.test(String(req.body.totalChunks)) || !Number.isSafeInteger(chunkIndex) || !Number.isSafeInteger(totalChunks) || chunkIndex < 0 || totalChunks < 1 || totalChunks > 100000 || chunkIndex >= totalChunks || filename === '.' || filename === '..') {
+      try { fs.unlinkSync(req.file.path); } catch {}
       return res.status(400).json({ success: false, error: 'Invalid chunk parameters' });
     }
 
     const chunkDir = path.join(DOWNLOADS_DIR, '.upload_chunks');
-    const partFile = path.join(chunkDir, `${uploadId}.part`);
+    const owner = req.authUser.id.replace(/[^A-Za-z0-9_-]/g, '_');
+    const partFile = path.join(chunkDir, `${owner}_${uploadId}.part`);
     const thisChunkPath = req.file.path;
 
     try {
@@ -4141,7 +4242,7 @@ app.post('/api/media/upload/chunk', (req, res) => {
       if (chunkIndex === totalChunks - 1) {
         let targetDir = DOWNLOADS_DIR;
         if (folder) {
-          targetDir = path.join(DOWNLOADS_DIR, folder);
+          targetDir = getSafePath(folder);
           if (!fs.existsSync(targetDir)) fs.mkdirSync(targetDir, { recursive: true });
         }
 
@@ -4182,11 +4283,12 @@ app.post('/api/media/upload/chunk', (req, res) => {
 });
 
 // 4.6 Stream Resolver using yt-dlp (For anime/movie sites & YouTube)
-app.post('/api/media/resolve', (req, res) => {
+app.post('/api/media/resolve', async (req, res) => {
   const { url } = req.body;
   if (!url) return res.status(400).json({ error: 'URL required' });
 
   const cleanUrl = url.trim();
+  await resolvePublicUrl(cleanUrl);
   const detected = detectMediaType(cleanUrl);
 
   // If already detected as YouTube, return clean YouTube metadata immediately
@@ -4201,7 +4303,7 @@ app.post('/api/media/resolve', (req, res) => {
   }
 
   // Call yt-dlp with --no-warnings for anime sites and custom video URLs
-  exec(`yt-dlp --dump-json --no-warnings --no-playlist "${cleanUrl}"`, { timeout: 20000 }, (err, stdout, stderr) => {
+  execFile('yt-dlp', ['--proxy', await mediaProxyUrl(), '--dump-json', '--no-warnings', '--no-playlist', '--', cleanUrl], { timeout: 20000 }, (err, stdout, stderr) => {
     if (err || !stdout) {
       return res.json({
         success: true,
@@ -4271,7 +4373,7 @@ app.get('/api/proxy/stream', async (req, res) => {
   if (!targetUrl) return res.status(400).send('Missing url parameter');
 
   try {
-    const upstreamRes = await fetch(targetUrl, {
+    const upstreamRes = await fetchPublic(targetUrl, {
       headers: {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36',
         Referer: customReferer,
@@ -4285,7 +4387,7 @@ app.get('/api/proxy/stream', async (req, res) => {
 
     // If HLS manifest (.m3u8), rewrite relative chunk URLs to proxy through us
     if (contentType.includes('mpegurl') || targetUrl.includes('.m3u8')) {
-      const text = await upstreamRes.text();
+      const text = (await readLimitedBody(upstreamRes, 2 * 1024 * 1024)).toString('utf8');
       const targetBase = new URL(targetUrl);
 
       const rewritten = text.replace(/^(?!#)(\S+)/gm, (match) => {
@@ -4297,10 +4399,13 @@ app.get('/api/proxy/stream', async (req, res) => {
     }
 
     // Binary stream pipe
-    const arrayBuffer = await upstreamRes.arrayBuffer();
-    res.send(Buffer.from(arrayBuffer));
+    res.status(upstreamRes.status);
+    const stream = Readable.fromWeb(upstreamRes.body);
+    stream.on('error', () => res.destroy());
+    res.on('close', () => stream.destroy());
+    stream.pipe(res);
   } catch (err) {
-    res.status(502).send(`Proxy error: ${err.message}`);
+    res.status(err.status || 502).json({ error: 'Unable to fetch the requested public media URL.' });
   }
 });
 
@@ -4355,6 +4460,8 @@ io.on('connection', (socket) => {
   socket.on('room:join', ({ roomId, username, color, avatar }) => {
     if (!roomId) return;
     const cleanRoomId = roomId.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '') || 'lounge';
+    if (currentRoomId && currentRoomId !== cleanRoomId) return;
+    if (currentUser) return;
     currentRoomId = cleanRoomId;
 
     if (!rooms.has(cleanRoomId)) {
@@ -4392,7 +4499,7 @@ io.on('connection', (socket) => {
 
     const isFirstUser = room.users.size === 0;
 
-    let cleanUsername = (username || 'Guest')
+    let cleanUsername = (socket.data.authUser?.name || 'Member')
       .replace(/^(jotaro|jolyne|joyeline)\s+/i, '')
       .replace(/^riaa$/i, 'Ria')
       .trim() || 'Guest';
@@ -4936,7 +5043,9 @@ io.on('connection', (socket) => {
   });
 
   socket.on('voice:signal', ({ targetPeerId, signalData }) => {
-    if (!targetPeerId || !signalData) return;
+    if (!targetPeerId || !signalData || !currentRoomId) return;
+    const target = io.sockets.sockets.get(targetPeerId);
+    if (!target || !target.rooms.has(currentRoomId)) return;
     const sigType = signalData.desc?.type || (signalData.candidate ? 'candidate' : 'unknown');
     console.log(`📡 [Voice:Signal] ${sigType} from ${currentUser?.username || socket.id} -> ${targetPeerId}`);
     io.to(targetPeerId).emit('voice:signal', {
@@ -5032,6 +5141,9 @@ server.on('upgrade', async (req, socket, head) => {
   const isNekoWs = url.startsWith('/neko') || url.startsWith('/api/ws') || url === '/ws' || url.startsWith('/ws?');
 
   if (isNekoWs) {
+    if (!getAuthUser(req)) {
+      socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n'); socket.destroy(); return;
+    }
     if (!appConfig?.modules?.neko) {
       socket.destroy();
       return;
@@ -5117,6 +5229,12 @@ setInterval(() => {
     }
   }
 }, 2000);
+
+app.use((error, req, res, next) => {
+  if (res.headersSent) return next(error);
+  const status = Number.isInteger(error.status) && error.status >= 400 && error.status < 500 ? error.status : 500;
+  res.status(status).json({ error: status < 500 ? error.message : 'The request could not be completed.' });
+});
 
 server.listen(PORT, '0.0.0.0', () => {
   console.log(`🍿 LESSWATCH Media Hub running on http://0.0.0.0:${PORT}`);

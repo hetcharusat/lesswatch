@@ -46,7 +46,7 @@ export function AuthGate({ appConfig: initialAppConfig = null, onAuthenticated }
   async function handleQuickCardClick(profile) {
     setError('');
     setInfoMsg('');
-    if (bootstrap.quickLoginMode === 'passwordless') {
+    if (bootstrap.quickLoginMode === 'passwordless' && profile.role !== 'admin') {
       setLoading(true);
       try {
         const res = await fetch('/api/auth/quick-login', {

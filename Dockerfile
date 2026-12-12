@@ -42,6 +42,8 @@ COPY scripts/neko-upstream.cjs ./scripts/neko-upstream.cjs
 COPY scripts/neko-modes.cjs ./scripts/neko-modes.cjs
 COPY scripts/neko-lifecycle.cjs ./scripts/neko-lifecycle.cjs
 COPY scripts/neko-receiver.js ./scripts/neko-receiver.js
+COPY scripts/security.cjs ./scripts/security.cjs
+COPY scripts/public-fetch.cjs ./scripts/public-fetch.cjs
 COPY --from=frontend /build/public ./public
 COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 RUN sed -i 's/\r$//' /usr/local/bin/docker-entrypoint.sh && chmod +x /usr/local/bin/docker-entrypoint.sh
