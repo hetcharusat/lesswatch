@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const http = require('node:http');
-const { resolveContainedPath, requestOriginAllowed, readSessionToken, createAuthRateLimit, secretMatches } = require('../scripts/security.cjs');
+const { resolveContainedPath, requestOriginAllowed, readSessionToken, readAppSessionToken, createAuthRateLimit, secretMatches } = require('../scripts/security.cjs');
 const { publicAddress, resolvePublicUrl, fetchPublic, readLimitedBody, startPublicProxy } = require('../scripts/public-fetch.cjs');
 
 test('file paths stay inside their root, including existing links and new files', t => {
@@ -37,6 +37,19 @@ test('session cookies are never accepted from a foreign browser origin', () => {
   delete req.headers.authorization; delete req.headers.cookie;
   req.query = { token: 'not-accepted-in-url' };
   assert.equal(readSessionToken(req), '');
+});
+
+test('Neko viewer credentials do not override the enclosing app session', () => {
+  const req = { url: '/neko/api/whoami', headers: { host: 'watch.example.com', 'x-forwarded-proto': 'https', origin: 'https://watch.example.com', cookie: 'lesswatch_session=app-session', authorization: 'Bearer neko-session' } };
+  assert.equal(readAppSessionToken(req), 'app-session');
+  assert.equal(req.headers.authorization, 'Bearer neko-session');
+  req.url = '/neko/api/login'; assert.equal(readAppSessionToken(req), 'app-session');
+  req.url = '/neko/site.webmanifest'; assert.equal(readAppSessionToken(req), 'app-session');
+  req.url = '/api/ws?token=viewer'; assert.equal(readAppSessionToken(req), 'app-session');
+  req.url = '/api/library'; assert.equal(readAppSessionToken(req), 'neko-session');
+  req.url = '/neko/api/whoami'; req.headers.origin = 'https://foreign.example';
+  assert.equal(readAppSessionToken(req), 'neko-session');
+  delete req.headers.authorization; assert.equal(readAppSessionToken(req), '');
 });
 
 test('login throttling expires and ignores forged forwarded IPs', () => {

@@ -14,7 +14,7 @@ const mediaProxyUrl = async () => {
   return (await publicProxyPromise).url;
 };
 const { SESSION_COOKIE, SESSION_TTL_MS, MEDIA_INPUT_OPTIONS, resolveContainedPath, requestOriginAllowed,
-  readSessionToken, setSessionCookie, protectAsyncRoutes, createAuthRateLimit,
+  readSessionToken, readAppSessionToken, setSessionCookie, protectAsyncRoutes, createAuthRateLimit,
   loadSetupToken, secretMatches } = require('./scripts/security.cjs');
 const cors = require('cors');
 const multer = require('multer');
@@ -958,7 +958,7 @@ function generateToken() {
 }
 
 function getAuthUser(req) {
-  const token = readSessionToken(req);
+  const token = readAppSessionToken(req);
 
   if (!token || !activeSessions.has(token)) {
     return null;

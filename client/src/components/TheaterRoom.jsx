@@ -32,6 +32,7 @@ import { PoufPlayer } from './PoufPlayer';
 import { TheaterWelcome } from './TheaterWelcome';
 import { LoungeLibraryModal } from './LoungeLibraryModal';
 import { VoiceActivityPill } from './VoiceActivityPill';
+import { MicMonitorControl } from './MicMonitorControl';
 import {
   ClayPopcorn,
   ClayFolder,
@@ -6569,6 +6570,10 @@ export function TheaterRoom({ roomId = 'lounge', currentProfile, appConfig = nul
                 )}
               </div>
             </div>
+
+            <MicMonitorControl connected={isVoiceConnected} muted={isMuted}
+              getTrack={() => localAudioTrackRef.current?.mediaStreamTrack || localStreamRef.current?.getAudioTracks()[0]}
+              sinkId={selectedAudioOutput} />
 
             {/* Card 2: Hardware Input Device */}
             <div className="vs-card">

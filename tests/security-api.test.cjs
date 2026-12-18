@@ -90,6 +90,10 @@ test('isolated API enforces setup ownership, HTTP/socket sessions, file boundari
   assert.equal((await request('/api/library', null, undefined, { Cookie: cookie })).status, 200);
   assert.equal((await request('/api/library', null, undefined, { Cookie: cookie, Origin: 'https://foreign.example' })).status, 403);
   assert.equal((await request('/api/library?token=' + owner.token)).status, 401);
+  assert.equal((await request('/neko/lesswatch-receiver.js', 'neko-viewer-token', undefined, { Cookie: cookie })).status, 200);
+  assert.equal((await request('/neko/lesswatch-receiver.js', 'neko-viewer-token')).status, 401);
+  assert.equal((await request('/neko/lesswatch-receiver.js', 'neko-viewer-token', undefined, { Cookie: cookie, Origin: 'https://foreign.example' })).status, 401);
+  assert.equal((await request('/api/library', 'neko-viewer-token', undefined, { Cookie: cookie })).status, 401);
 
   const created = await request('/api/admin/users', owner.token, { name: 'Test member', email: 'member@fixture.test', password: 'fixture-member-password', role: 'member' });
   assert.equal(created.status, 200);

@@ -1,0 +1,13 @@
+.mic-monitor-control .mic-monitor-heading,
+.mic-monitor-control .mic-monitor-volume { display: flex; align-items: center; justify-content: space-between; gap: 14px; }
+.mic-monitor-control .vs-sec-title { display: inline-flex; align-items: center; gap: 7px; color: #f3cee3; }
+.mic-monitor-control .mic-monitor-toggle { min-height: 30px; padding: 6px 11px; border: 1px solid rgba(244, 114, 182, .3); background: rgba(244, 114, 182, .09); color: #f9d5e9; }
+.mic-monitor-control .mic-monitor-toggle.is-listening { background: #562a47; border-color: #a95d87; }
+.mic-monitor-control .mic-monitor-toggle:disabled { opacity: .45; cursor: not-allowed; }
+.mic-monitor-control .mic-monitor-toggle:focus-visible { outline: 2px solid #f9a8d4; outline-offset: 3px; }
+.mic-monitor-description { margin: 9px 0 13px; color: #d5bfd1; font-size: .72rem; line-height: 1.5; }
+.mic-monitor-volume { margin-bottom: 7px; color: #eedbeb; font-size: .7rem; }
+.mic-monitor-volume output { font-variant-numeric: tabular-nums; color: #f5b8d6; }
+.mic-monitor-control .vs-range:disabled { opacity: .4; }
+.mic-monitor-note { margin: 9px 0 0; color: #bfa9bc; font-size: .66rem; line-height: 1.5; }
+.mic-monitor-error { margin: 9px 0 0; color: #ffbbd6; font-size: .72rem; line-height: 1.5; }

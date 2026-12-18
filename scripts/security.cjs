@@ -58,6 +58,18 @@ function readSessionToken(req) {
   try { return decodeURIComponent(cookie.trim().slice(SESSION_COOKIE.length + 1)); } catch { return ''; }
 }
 
+function readAppSessionToken(req) {
+  const route = String(req.originalUrl || req.url || req.path || '').split('?')[0];
+  const nekoRequest = /^\/neko(?:\/|$)/.test(route) || /^\/(?:api\/)?ws(?:\/|$)/.test(route) || /^\/api\/(?:session|stats|members)(?:\/|$)/.test(route);
+  if (nekoRequest) {
+    // Neko owns Authorization inside its viewer. Authenticate the enclosing
+    // app session with its same-origin cookie, leaving Neko's header untouched.
+    const cookieToken = readSessionToken({ socket: req.socket, headers: { ...req.headers, authorization: undefined, 'x-auth-token': undefined } });
+    if (cookieToken) return cookieToken;
+  }
+  return readSessionToken(req);
+}
+
 function setSessionCookie(req, res, token) {
   const secure = !!req.socket?.encrypted || String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim() === 'https';
   res.cookie(SESSION_COOKIE, token, { httpOnly: true, sameSite: 'lax', secure, path: '/', maxAge: SESSION_TTL_MS });
@@ -114,4 +126,4 @@ function secretMatches(actual, expected) {
 }
 
 module.exports = { SESSION_COOKIE, SESSION_TTL_MS, MEDIA_INPUT_OPTIONS, badRequest, resolveContainedPath, requestOriginAllowed,
-  readSessionToken, setSessionCookie, protectAsyncRoutes, createAuthRateLimit, loadSetupToken, secretMatches };
+  readSessionToken, readAppSessionToken, setSessionCookie, protectAsyncRoutes, createAuthRateLimit, loadSetupToken, secretMatches };
