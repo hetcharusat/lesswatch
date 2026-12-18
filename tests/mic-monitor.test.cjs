@@ -52,3 +52,45 @@ test('playback failure releases its output and rejects without touching the mic'
   await assert.rejects(monitor.start(track), /Output unavailable/);
   assert.equal(element.srcObject, null); assert.equal(track.enabled, true);
 });
+
+for (const name of ['SecurityError', 'NotFoundError', 'NotAllowedError', 'AbortError']) {
+  test(`unavailable output (${name}) falls back to the system default without changing the mic`, async () => {
+    const { createMicMonitorPlayback } = await import('../client/src/utils/micMonitor.mjs');
+    const elements = [];
+    const track = { kind: 'audio', readyState: 'live', enabled: true };
+    const monitor = createMicMonitorPlayback({
+      createStream: tracks => ({ getTracks: () => tracks }),
+      createAudio: () => {
+        const element = { paused: true, srcObject: null, volume: 1, sinkRequests: [],
+          pause() { this.paused = true; }, async play() { this.paused = false; },
+          async setSinkId(id) { this.sinkRequests.push(id); throw Object.assign(Error('Output unavailable'), { name }); } };
+        elements.push(element); return element;
+      },
+    });
+    assert.equal(await monitor.start(track, { sinkId: 'disconnected-headphones', volume: 42 }), true);
+    assert.equal(monitor.usedDefaultOutput, true);
+    assert.equal(elements[0].srcObject, null);
+    assert.equal(elements[0].paused, true);
+    assert.deepEqual(elements[1].sinkRequests, []);
+    assert.equal(elements[1].volume, .42);
+    assert.equal(elements[1].paused, false);
+    assert.equal(elements[1].srcObject.getTracks()[0], track);
+    monitor.setVolume(0); assert.equal(elements[1].volume, 0);
+    monitor.stop(); assert.equal(elements[1].srcObject, null);
+    assert.equal(track.enabled, true); assert.equal(track.readyState, 'live');
+  });
+}
+
+test('closing during a rejected output selection does not start a fallback player', async () => {
+  const { createMicMonitorPlayback } = await import('../client/src/utils/micMonitor.mjs');
+  let rejectSink; let created = 0;
+  const monitor = createMicMonitorPlayback({
+    createStream: tracks => tracks,
+    createAudio: () => { created++; return { pause() {}, srcObject: null,
+      setSinkId: () => new Promise((resolve, reject) => { rejectSink = reject; }),
+      play: async () => { throw Error('Must never play'); } }; },
+  });
+  const pending = monitor.start({ kind: 'audio', readyState: 'live' }, { sinkId: 'old-output' });
+  monitor.stop(); rejectSink(Object.assign(Error('Output denied'), { name: 'SecurityError' }));
+  assert.equal(await pending, false); assert.equal(created, 1);
+});

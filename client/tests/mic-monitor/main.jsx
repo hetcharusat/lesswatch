@@ -16,6 +16,7 @@ function MicMonitorFixture() {
   const [connected, setConnected] = useState(false);
   const [muted, setMuted] = useState(false);
   const [open, setOpen] = useState(true);
+  const [sinkId, setSinkId] = useState('');
   const trackRef = useRef(null);
   const signalRef = useRef(null);
   async function connect() {
@@ -34,7 +35,7 @@ function MicMonitorFixture() {
     setConnected(true);
   }
   window.micFixture = {
-    connect, setMuted, setOpen, setConnected,
+    connect, setMuted, setOpen, setConnected, setSinkId,
     get track() { return trackRef.current; },
     get sender() { return signalRef.current?.sender; },
     replace() {
@@ -48,7 +49,7 @@ function MicMonitorFixture() {
   return <main style={{ minHeight: '100dvh', padding: 18, background: '#17121f', color: '#ffe8f4' }}>
     <h1 style={{ fontSize: 20, marginBottom: 18 }}>Microphone settings</h1>
     <section className="vs949-v1" style={{ position: 'relative', inset: 'auto', transform: 'none', animation: 'none', width: '100%', maxWidth: 410 }}>
-      {open && <MicMonitorControl connected={connected} muted={muted} getTrack={() => trackRef.current}/>}
+      {open && <MicMonitorControl connected={connected} muted={muted} sinkId={sinkId} getTrack={() => trackRef.current}/>}
     </section>
   </main>;
 }
